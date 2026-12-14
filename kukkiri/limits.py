@@ -148,3 +148,43 @@ def end(token) -> None:
 def ram_pin_budget() -> int | None:
     cap = _num(RAM_ENV)
     return None if cap <= 0 else max(0, int((cap - RAM_OVERHEAD_GB) * 2**30))
+
+
+def apple_budget(recommended: int, mlx: bool, physical: int | None = None, frame_bytes: int = 0) -> tuple[int, int]:
+    """Return the process-wide Metal ceiling and the MLX target within it, in bytes."""
+    gib = 1 << 30
+    total = min(recommended, int(gpu_gb(recommended / gib) * gib))
+    ram = ram_gb(physical / gib if physical else None)
+    if ram is not None:
+        total = min(total, int((ram - RAM_OVERHEAD_GB) * gib) - frame_bytes)
+    if total <= 0:
+        raise ValueError("No room left for Metal after reserving the video frame window")
+    if not mlx:
+        return total, 0
+    if total < MIN_GPU_MEMORY_GB * gib:
+        raise ValueError("kiyo-ltx needs at least 8 GiB of available Metal working set")
+    reserve = min(5 * gib, max(2 * gib, total // 4))
+    return total, total - reserve
+
+
+def configure_apple(mlx: bool, frame_bytes: int = 0) -> None:
+    import sys
+    import torch
+
+    recommended = torch.mps.recommended_max_memory()
+    physical = None
+    if mlx:
+        import mlx.core as mx
+
+        physical = mx.device_info()["memory_size"]
+    total, mlx_target = apple_budget(recommended, mlx, physical, frame_bytes)
+    # MPS counts Metal driver allocations from MLX against this watermark too.
+    torch.mps.set_per_process_memory_fraction(total / recommended)
+    os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", "1")
+    os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "1")
+    if mlx:
+        mx.set_memory_limit(mlx_target)
+        mx.set_cache_limit(min(512 << 20, mlx_target // 16))
+    if frame_bytes or not mlx:
+        detail = f" (includes MLX target {mlx_target / 2**30:.1f} GiB)" if mlx else ""
+        print(f"Metal process budget: {total / 2**30:.1f} GiB{detail}", file=sys.stderr)
