@@ -84,12 +84,25 @@ def _fp16_onnx(onnx_path: Path) -> Path:
     return out
 
 
-def _checkpoint_resolution(weights: str | Path) -> int | None:
+def _checkpoint_options(weights: str | Path) -> dict[str, int]:
     import torch
 
-    args = torch.load(str(weights), map_location="cpu", weights_only=False).get("args") or {}
+    checkpoint = torch.load(str(weights), map_location="cpu", weights_only=False)
+    args = checkpoint.get("args") or {}
     res = (args if isinstance(args, dict) else vars(args)).get("resolution")
-    return int(res) if res else None
+    options = {"resolution": int(res)} if res else {}
+    head = checkpoint.get("model", {}).get("class_embed.bias")
+    if head is not None and len(head) > 1:
+        options["num_classes"] = len(head) - 1  # Exclude the background logit.
+    return options
+
+
+def _frame_tensor(f):
+    import torch
+
+    if isinstance(f, torch.Tensor):
+        return f
+    return torch.from_numpy(f if f.flags.writeable else f.copy())
 
 
 def _model_input(frames: list, dev, res: int):
@@ -98,7 +111,7 @@ def _model_input(frames: list, dev, res: int):
 
     out = []
     for f in frames:
-        t = (f if isinstance(f, torch.Tensor) else torch.from_numpy(f)).to(dev, non_blocking=True)
+        t = _frame_tensor(f).to(dev, non_blocking=True)
         t = t.flip(-1).permute(2, 0, 1).unsqueeze(0).float().div_(255.0)
         out.append(F.interpolate(t, size=(res, res), mode="bilinear", align_corners=False, antialias=False))
     return torch.cat(out)
@@ -116,8 +129,7 @@ class CensorDetector:
         self.threshold = threshold
         self.weights = str(weights)
         self.size = RFDETRSize(size)
-        res = _checkpoint_resolution(weights)
-        kw = {"resolution": res} if res else {}
+        kw = _checkpoint_options(weights)
         self.model = _model_class(size)(pretrain_weights=str(weights), device=device, **kw)
         if grid_masks:
             pp = getattr(getattr(self.model, "model", None), "postprocess", None)
@@ -312,7 +324,7 @@ class CensorDetector:
         for i in range(0, len(frames_bgr), batch_size):
             batch = torch.stack(
                 [
-                    (f if isinstance(f, torch.Tensor) else torch.from_numpy(f)).to(dev, non_blocking=True)
+                    _frame_tensor(f).to(dev, non_blocking=True)
                     for f in frames_bgr[i : i + batch_size]
                 ]
             )

@@ -436,7 +436,8 @@ def vr_dir(weights_dir: Path) -> Path:
 
 def vr_missing(weights_dir: Path) -> bool:
     d = vr_dir(weights_dir)
-    return not all((d / local).is_file() for local, _, _ in RELEASES[VR_VERSION][1].values())
+    return not all((d / local).is_file() for local, _, _ in RELEASES[VR_VERSION][1].values()
+                   if NEEDS_ONNX or not local.endswith(".onnx"))
 
 
 LTX_FILES = ("ltx-transformer.safetensors", "ltx-vae.safetensors", "ltx-prompt.safetensors")

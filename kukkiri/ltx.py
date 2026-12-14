@@ -190,14 +190,15 @@ def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False
             if not on_host(name):
                 out[name] = t.to(device)
             else:
-                out[name] = t if view is not None else park(t)
+                out[name] = t if view is not None or device.type != "cuda" else park(t)
             del buf, t
     if pinned:
         mv = None
         del bufs
         copier.synchronize()
         torch._C._host_emptyCache()
-    park.release()
+    if device.type == "cuda":
+        park.release()
     return out
 
 
