@@ -62,9 +62,9 @@ pip install .
 kukkiri restore input.mp4
 ```
 
-- `restore` with kiyo-v4 and `add-mosaic` work; kiyo-ltx and VR need an NVIDIA GPU.
+- `restore` with kiyo-v4 and `add-mosaic` work; kiyo-ltx has an [experimental MLX backend](docs/kiyo-ltx.md#apple-silicon-experimental). Side-by-side VR works with both lenses on Apple Silicon.
 - A 2-minute 720p film takes about 2 minutes on a high-end chip; smaller chips will be slower.
-- It uses about 3 GB of memory at 1080p and 9 GB at 4K; `--max-1080p` lowers that.
+- kiyo-v4 uses about 3 GB of memory at 1080p and 9 GB at 4K; `--max-1080p` lowers that.
 
 ### ComfyUI
 

@@ -26,7 +26,7 @@ kukkiri restore input.mp4 --model kiyo-ltx-v1.1
 After that, a 10-second 1080p clip takes about 45 seconds on a high-end GPU, including loading the model.
 
 Videos above 30 fps are restored at 30 fps by default (59.94 becomes 29.97), which halves the work; `--keep-fps` keeps
-the full frame rate at about twice the time. VR with kiyo-ltx needs a GPU with 32 GB ([VR](vr.md)).
+the full frame rate at about twice the time. On NVIDIA and AMD, VR with kiyo-ltx needs a GPU with 32 GB ([VR](vr.md)).
 
 `--ltx-strength` (default 1.0, recommended 0.7 to 1.2; **kiyo-ltx strength** in the app) sets how strongly the restoration
 training applies. Lower values invent less detail but restore less firmly.
@@ -49,3 +49,53 @@ not use it to try to identify real people. A 5-second clip takes about 40 second
 The kiyo-ltx weights are a derivative of LTX-2.x and are licensed under the **LTX-2.x Community License**, not the GPL
 (see `ltx-v1/LICENSE-LTX-2.x.txt` and `ltx-v1/NOTICE.md` on Hugging Face). That licence includes use restrictions, and
 it asks that content made with the model be disclosed as machine-generated wherever it is published.
+
+## Apple Silicon (experimental)
+
+On an Apple Silicon Mac, the restore CLI uses PyTorch MPS for detection and
+kiyo-v4, and MLX for the LTX pass. Install the MLX extra and the pinned MLX
+core from the LTX-2.5 branch in an activated virtual environment. The source
+path avoids an upstream packaging issue with the monorepo README.
+
+```sh
+python -m pip install -e '.[mlx]'
+gh repo clone xocialize/ltx-2-mlx "$VIRTUAL_ENV/ltx-2-mlx" -- --branch ltx-2.5
+git -C "$VIRTUAL_ENV/ltx-2-mlx" checkout c952c8f
+site_dir=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+echo "$VIRTUAL_ENV/ltx-2-mlx/packages/ltx-core-mlx/src" > "$site_dir/ltx_core_mlx.pth"
+kukkiri restore input.mp4 --model kiyo-ltx-v1
+```
+
+The first run downloads the standard kiyo-ltx weights and an additional
+1.45 GB for the split convolutional VAE from
+[mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/ltx-2.5-mlx).
+Set `KUKKIRI_MLX_DIR` to reuse a local directory containing
+`vae_encoder.safetensors` and `vae_decoder.safetensors`. The Transformer
+and prompt come from kiyo-ltx-v1. The signed INT8 weights are repacked
+in memory for MLX affine projections. Numerical parity with CUDA is unverified.
+
+Only strength 1.0 is supported. Both SBS lenses use the VR detector. Each eye
+is processed separately. VR cannot be combined with `--full-frame`.
+
+```sh
+kukkiri restore input.mp4 --model kiyo-ltx-v1 --gpu-memory 16
+kukkiri restore stereo.mp4 --model kiyo-ltx-v1 --vr sbs --vr-lens fisheye --gpu-memory 16
+```
+
+The CLI shares one Metal working-set target between MPS and MLX. By default
+it uses the device recommendation, reserving space in physical memory for
+the frame window and 6 GiB of overhead. Use `--gpu-memory` (GiB, minimum 8)
+to lower the combined target. `--ram` can further reduce the available
+physical memory budget. The MPS allocator counts other Metal allocations in this process, including
+MLX. For example, with a 16 GiB effective budget, the MPS watermark is
+16 GiB and the MLX target is 12 GiB within that same budget.
+
+MLX uses a soft allocation target and a bounded cache. The loader keeps
+as many INT8 blocks resident as the budget allows and reads the rest from
+the memory-mapped checkpoint on each denoising step. This may increase
+disk traffic. The VAE uses overlapping tiles for large inputs. CPU buffers,
+file mappings and other processes also use unified memory. Large frames,
+especially with `--full-frame`, may still cause swapping or allocation errors.
+
+Run `python -m unittest discover -s tests -p test_ltx_mlx.py -v` to test
+routing and frame conversion. Set `KUKKIRI_MLX_DIR` to enable Metal tests.
