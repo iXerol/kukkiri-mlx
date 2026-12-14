@@ -71,19 +71,13 @@ def _copy(pkt):
     return c
 
 
-class GrowingMp4:
-
-    def __init__(self, src: Path, out: Path, fps: float, duration_s: float, codec: str = "h264",
-                 live_dir: Path | None = None, sar: tuple[int, int] | None = None):
+class _PacketMuxer:
+    def __init__(self, reader, live_dir=None, sar=None):
+        self._read = reader
         self.live_dir, self.sar = live_dir, sar
-        rfd, wfd = os.pipe()
-        self.stdin = os.fdopen(wfd, "wb")
         self.frames = 0
         self.error: BaseException | None = None
         self._stopping = False
-        self._read = _PipeReader(rfd)
-        self._thread = threading.Thread(target=self._run, args=(Path(src), Path(out), fps, duration_s, codec), daemon=True)
-        self._thread.start()
 
     def _run(self, src: Path, out_path: Path, fps: float, duration_s: float, codec: str) -> None:
         try:
@@ -183,13 +177,55 @@ class GrowingMp4:
         finally:
             self._read.close()
 
+
+class GrowingMp4:
+
+    def __init__(self, src: Path, out: Path, fps: float, duration_s: float, codec: str = "h264",
+                 live_dir: Path | None = None, sar: tuple[int, int] | None = None):
+        self._error = None
+        self._proc = None
+        if sys.platform == "darwin":
+            sar_num, sar_den = map(str, sar) if sar else ("", "")
+            # PyAV and OpenCV bundle incompatible Objective-C FFmpeg classes.
+            # Keep the PyAV muxer in its own process with the same input pipe.
+            self._proc = subprocess.Popen(
+                [sys.executable, "-m", "kukkiri.mux", str(src), str(out), str(fps), str(duration_s), codec,
+                 str(live_dir) if live_dir else "", sar_num, sar_den],
+                stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            self.stdin = self._proc.stdin
+            return
+        rfd, wfd = os.pipe()
+        self.stdin = os.fdopen(wfd, "wb")
+        self._worker = _PacketMuxer(_PipeReader(rfd), live_dir, sar)
+        self._thread = threading.Thread(target=self._worker._run, args=(Path(src), Path(out), fps, duration_s, codec), daemon=True)
+        self._thread.start()
+
     def close(self, stopping: bool = False) -> None:
-        self._stopping = stopping
+        if self._proc is not None:
+            if stopping and self._proc.poll() is None:
+                self._proc.terminate()
+            _, err = self._proc.communicate()
+            details = err.decode(errors="replace")
+            if self._proc.returncode and not stopping:
+                self._error = RuntimeError(details[-2000:])
+            elif details.strip() and not stopping:
+                logger.warning("%s", details.rstrip())
+            return
+        self._worker._stopping = stopping
         try:
             self.stdin.close()
         except OSError:
             pass
         self._thread.join()
+
+    @property
+    def error(self):
+        if self._proc is None:
+            return self._worker.error
+        if self._error is None and self._proc.poll() not in (None, 0):
+            self.close()
+        return self._error
 
 
 class LiveMuxer:
@@ -346,3 +382,12 @@ class LiveMuxer:
     def kill(self) -> None:
         self.growing.close(stopping=True)
         _unlink(self.video_only)
+
+
+if __name__ == "__main__":
+    src, dst, fps, duration, codec, live_dir, sar_num, sar_den = sys.argv[1:]
+    sar = (int(sar_num), int(sar_den)) if sar_num else None
+    worker = _PacketMuxer(sys.stdin.buffer, Path(live_dir) if live_dir else None, sar)
+    worker._run(Path(src), Path(dst), float(fps), float(duration), codec)
+    if worker.error:
+        raise worker.error

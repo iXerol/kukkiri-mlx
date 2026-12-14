@@ -55,8 +55,12 @@ def test_read_and_write_keep_the_stored_colours(clip, tmp_path):
 
 def test_a_failing_encoder_raises_instead_of_hanging(tmp_path):
     with open(tmp_path / "x", "wb") as f:
-        w = FfmpegVideoWriter(321, 241, 30.0, 14, f, ffmpeg="ffmpeg")
-        with pytest.raises(Exception):
+        # VideoToolbox accepts odd dimensions. A negative input rate
+        # reliably fails in the demuxer regardless of the chosen encoder.
+        from kukkiri.errors import FFmpegError
+
+        w = FfmpegVideoWriter(321, 241, -1.0, 14, f, ffmpeg="ffmpeg")
+        with pytest.raises(FFmpegError):
             for _ in range(200):
                 w.write(torch.zeros(241, 321, 3, dtype=torch.uint8))
             w.close()

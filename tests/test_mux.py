@@ -305,7 +305,7 @@ def test_a_live_set_that_fails_does_not_cost_the_restore(tmp_path, caplog, failu
                 if list(live.glob("seg_*.m4s")):
                     break
                 time.sleep(0.1)
-            shutil.rmtree(live)
+            live.rename(tmp_path / "removed-live")
         m.stdin.write(data[len(data) // 2 :])
         m.close()
         m.new_files()
