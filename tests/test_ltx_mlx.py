@@ -1,0 +1,117 @@
+import os
+from pathlib import Path
+import unittest
+
+import numpy as np
+
+from kukkiri.ltx_mlx import MlxVideoCodec, _frames, _pixels
+
+
+class MlxCodecTests(unittest.TestCase):
+    def test_layout_and_padding(self):
+        for n, padded in ((1, 1), (8, 9), (9, 9), (10, 17)):
+            x = np.random.default_rng(0).integers(256, size=(n, 32, 64, 3), dtype=np.uint8)
+            x[0, 0, 0] = [255, 0, 0]
+            y = _pixels(x)
+            self.assertEqual(y.shape, (1, 3, padded, 32, 64))
+            np.testing.assert_array_equal(y[0, :, 0, 0, 0], [-1, -1, 1])
+            np.testing.assert_array_equal(y[:, :, -1], y[:, :, n - 1])
+            np.testing.assert_array_equal(_frames(y, n), x)
+
+    def test_invalid_input(self):
+        for shape in ((0, 32, 32, 3), (1, 32, 33, 3), (1, 32, 32, 4)):
+            with self.assertRaises(ValueError):
+                _pixels(np.zeros(shape, dtype=np.uint8))
+        with self.assertRaises(ValueError):
+            _frames(np.full((1, 3, 1, 32, 32), np.nan), 1)
+
+    @unittest.skipUnless(os.getenv("KUKKIRI_MLX_DIR"), "requires split MLX VAE weights and Metal")
+    def test_video_codec(self):
+        codec = MlxVideoCodec(Path(os.environ["KUKKIRI_MLX_DIR"]))
+        t, y, x = np.indices((8, 128, 128))
+        clip = np.stack([(x + t) * 1.5, y * 2, 255 - x * 2], axis=-1).astype(np.uint8)
+        latent = codec.encode(clip)
+        ref = codec.reference(latent)
+        self.assertEqual(ref.reference_latent.shape, (1, 32, 128))
+        decoded = codec.decode(latent, len(clip))
+        self.assertEqual(decoded.shape, clip.shape)
+        self.assertLess(np.mean(np.abs(decoded.astype(float) - clip)), 32)
+
+
+class MlxRoutingTests(unittest.TestCase):
+    def test_unsupported_options_before_download(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+
+        from kukkiri import cli
+
+        with patch.object(cli, "pick", return_value=cli.Device.MPS), patch("kukkiri.ltx_mlx.problem", return_value=None), \
+                patch("kukkiri.weights.download") as download:
+            for flags, message in ((["--vr", "sbs", "--full-frame"], "full-frame"), (["--ltx-strength", "0.9"], "strength")):
+                output = StringIO()
+                with redirect_stderr(output), self.assertRaises(SystemExit) as error:
+                    cli.main(["restore", "clip.mp4", "--model", "kiyo-ltx-v1", *flags])
+                self.assertEqual(error.exception.code, 1)
+                self.assertIn(message, output.getvalue())
+            download.assert_not_called()
+
+    def test_apple_loaders(self):
+        from unittest.mock import patch
+
+        from kukkiri import remaster
+
+        cfg = remaster.RemasterConfig(ltx=True)
+        with patch.object(remaster.device, "pick", return_value=remaster.Device.MPS), \
+                patch("kukkiri.ltx_mlx.MlxRestorer") as model, \
+                patch("kukkiri.detector.CensorDetector"), patch("kukkiri.restorer.VideoRestorer"), \
+                patch("kukkiri.weights.detector_checkpoint"), patch("kukkiri.weights.restorer_weights"), \
+                patch.object(remaster, "_ltx_staged", side_effect=AssertionError):
+            self.assertIs(remaster._load_full_frame(Path("."), cfg), model.return_value)
+            _, restorer = remaster._build_models(Path("."), cfg, 0.2, 1)
+            self.assertIs(restorer.ltx, model.return_value)
+            self.assertEqual(restorer.ltx_min_size, cfg.ltx_min_size)
+
+
+@unittest.skipUnless(os.getenv("KUKKIRI_MLX_DIR"), "requires split MLX VAE weights and Metal")
+class MlxInferenceTests(unittest.TestCase):
+    def test_quantized_video_only_forward_with_lead(self):
+        import json
+        import tempfile
+
+        import mlx.core as mx
+        from ltx_core_mlx.model.transformer.model import LTXModel, LTXModelConfig
+        from mlx.utils import tree_flatten
+
+        from kukkiri.ltx_mlx import MlxRestorer, _video_key
+
+        config = dict(num_layers=2, cross_attention_dim=128, num_attention_heads=1, attention_head_dim=128,
+                      audio_num_attention_heads=1, audio_cross_attention_dim=64, audio_attention_head_dim=64,
+                      ff_bias=False, use_keyframes_abs_pos_embedding=True)
+        model = LTXModel(LTXModelConfig.from_checkpoint_config(config))
+        weights = {}
+        for name, value in tree_flatten(model.parameters()):
+            if not _video_key(name):
+                continue
+            key = "model.diffusion_model." + name.replace(".to_out.", ".to_out.0.")
+            if name.startswith("transformer_blocks.") and value.ndim == 2 and name.endswith(".weight"):
+                weights[key] = (value * 100).astype(mx.int8)
+                weights[key + "_scale"] = mx.full((value.shape[0],), 0.01)
+            else:
+                weights[key] = value.astype(mx.bfloat16)
+        with tempfile.TemporaryDirectory() as folder:
+            mx.save_safetensors(str(Path(folder) / "ltx-transformer.safetensors"), weights,
+                                metadata={"config": json.dumps(config)})
+            mx.save_safetensors(str(Path(folder) / "ltx-prompt.safetensors"), {"video_encoding": mx.ones((1, 8, 128))})
+            restorer = MlxRestorer(folder)
+            frames = np.zeros((9, 128, 128, 3), dtype=np.uint8)
+            out = restorer.restore_canvas(frames, frames[:1])
+            self.assertEqual(out.shape, frames.shape)
+            self.assertEqual(out.dtype, np.uint8)
+            old = mx.set_memory_limit(6 << 30)
+            try:
+                streamed = MlxRestorer(folder)
+                self.assertIsNotNone(streamed.block_provider)
+                np.testing.assert_array_equal(streamed.restore_canvas(frames, frames[:1]), out)
+            finally:
+                mx.set_memory_limit(old)

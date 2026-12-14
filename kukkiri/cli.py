@@ -278,11 +278,23 @@ def _restore(args) -> int:
     args.model = f"kiyo-{version}"
     from kukkiri.weights import is_ltx
 
-    if pick() is not Device.CUDA and (is_ltx(version) or getattr(args, "vr", None)):
-        print(f"error: {'VR' if getattr(args, 'vr', None) else args.model} needs an NVIDIA or AMD GPU for now; use {MODELS[0]} "
+    backend = pick()
+    mlx = backend is Device.MPS and is_ltx(version)
+    if backend is Device.CPU and (getattr(args, "vr", None) or is_ltx(version)):
+        print(f"error: {'VR' if getattr(args, 'vr', None) else args.model} needs an NVIDIA, AMD or Apple GPU; use {MODELS[0]} "
               "without --vr on this machine", file=sys.stderr)
         return 1
-    if is_ltx(version):
+    if mlx:
+        from kukkiri import ltx_mlx
+
+        if getattr(args, "ltx_strength", None) not in (None, 1.0):
+            print("error: MLX supports only --ltx-strength 1.0", file=sys.stderr)
+            return 1
+        if issue := ltx_mlx.problem():
+            print(f"error: {issue}", file=sys.stderr)
+            return 1
+        print("kiyo-ltx on Apple GPU (experimental MLX)", file=sys.stderr)
+    elif is_ltx(version):
         import torch
 
         gb = torch.cuda.get_device_properties(0).total_memory / 2**30
@@ -317,6 +329,12 @@ def _restore(args) -> int:
                       file=sys.stderr)
                 return 1
             os.environ[env] = f"{value:g}"
+    if backend is Device.MPS and (mlx or limits.gpu_memory_cap() or limits.ram_gb(None)):
+        try:
+            limits.configure_apple(mlx)
+        except (ValueError, RuntimeError, OverflowError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
     limits.apply()
     print(_setup_line(args.model, args), file=sys.stderr)
     from kukkiri.remaster import sweep_stale_work
@@ -861,7 +879,13 @@ def _check(args) -> int:
              free=f"{free:.1f}", total=f"{total:.1f}")
     if is_ltx(version):
         gb = torch.cuda.get_device_properties(0).total_memory / 2**30 if nvidia and not problem else 0.0
-        if not nvidia:
+        if pick() is Device.MPS:
+            from kukkiri import ltx_mlx
+
+            issue = ltx_mlx.problem()
+            emit("{model} on this machine", "fail" if issue else "info", "{name}",
+                 {"model": "kiyo-ltx"}, name=issue or "Experimental MLX, including SBS VR")
+        elif not nvidia:
             emit("{model} on this machine", "fail", "needs an NVIDIA or AMD GPU: pick {other}", {"model": "kiyo-ltx"}, other=MODELS[0])
         elif problem:
             pass

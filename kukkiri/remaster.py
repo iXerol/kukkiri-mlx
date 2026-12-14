@@ -256,6 +256,10 @@ def _ltx_strength(weights_dir: Path, cfg: RemasterConfig) -> dict:
 
 
 def _load_full_frame(weights_dir: Path, cfg: RemasterConfig):
+    if device.pick() is Device.MPS:
+        from kukkiri.ltx_mlx import MlxRestorer
+
+        return MlxRestorer(weights_dir)
     from kukkiri.ltx import LtxRestorer
 
     return LtxRestorer(weights_dir, compile=False, resident_blocks=_ltx_resident_blocks(), **_ltx_strength(weights_dir, cfg))
@@ -346,7 +350,8 @@ def _free_previous_models() -> None:
 
 
 def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch: int, big: bool = False):
-    if os.environ.get("KUKKIRI_KEEP_MODELS") != "1" or (cfg.ltx and _ltx_staged(big)):
+    # MLX residency depends on the current video's frame window.
+    if os.environ.get("KUKKIRI_KEEP_MODELS") != "1" or (cfg.ltx and (device.pick() is Device.MPS or _ltx_staged(big))):
         return _build_models(weights_dir, cfg, threshold, batch, big)
     key = (str(weights_dir), cfg.version, cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_strength, threshold, batch)
     if key not in _MODEL_CACHE:
@@ -384,7 +389,12 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     restorer = VideoRestorer(restorer_weights(weights_dir), device=device.pick().value, fp16=not full, trt_steps=not full and device.nvidia(),
                              cuda_graph=not full and device.nvidia(), engine_dir=weights_dir)
     restorer.graph_batch = batch
-    if cfg.ltx:
+    if cfg.ltx and device.pick() is Device.MPS:
+        from kukkiri.ltx_mlx import MlxRestorer
+
+        restorer.ltx = MlxRestorer(weights_dir)
+        restorer.ltx_min_size = cfg.ltx_min_size
+    elif cfg.ltx:
         from kukkiri.ltx import LtxRestorer
 
         if _ltx_staged(big):
@@ -537,7 +547,8 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
                 source_w[0] = batch[0].shape[1]
                 token = limits.begin()
                 try:
-                    per_frame = detect_eyes(detector, batch, batch_size=32, fisheye=fisheye)
+                    with device.gpu_lock():
+                        per_frame = detect_eyes(detector, batch, batch_size=32, fisheye=fisheye)
                 finally:
                     limits.end(token)
             else:
@@ -778,6 +789,22 @@ def _remaster_once(
     fps, stride = stream_rate(info, cfg, src.name, src)
     n_frames = int(info.get("nb_frames") or 0)
     height = int(info.get("height") or 0)
+    window = max(CLIP, min_length - 1) + gap + 32
+    if cfg.ltx and device.pick() is Device.MPS:
+        width = int(info.get("width") or 0)
+        hw = (height, width)
+        if not cfg.vr:
+            hw = _output_size(*hw, cfg.max_pixels) or hw
+        # The software decoder must retain at least one tracking window
+        # plus a batch in flight, even if it exceeds the frame cache target.
+        frame_bytes = hw[0] * hw[1] * 3
+        reserve = max(_frame_budget(), window * frame_bytes) + 16 * frame_bytes
+        if n_frames:
+            reserve = min(reserve, (n_frames + 8) * frame_bytes)
+        try:
+            limits.configure_apple(True, reserve)
+        except ValueError as e:
+            raise Explained(str(e)) from e
     if threshold is None and cfg.vr:
         from kukkiri.vr import THRESHOLD
 
@@ -815,7 +842,6 @@ def _remaster_once(
         logger.info(f"{fps:.3f} fps source: restoring 1 frame in {stride} ({fps / stride:.3f} fps out)")
         fps, n_frames = fps / stride, -(-n_frames // stride)
     rng = {"start": frame_range[0], "end": frame_range[1]} if frame_range else {}
-    window = max(CLIP, min_length - 1) + gap + 32
     capped = None
     try:
         if device.nv_video():
