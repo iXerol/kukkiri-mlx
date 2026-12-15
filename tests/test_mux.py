@@ -314,3 +314,23 @@ def test_a_live_set_that_fails_does_not_cost_the_restore(tmp_path, caplog, failu
     assert "the live stream stopped" in caplog.text and "the restore goes on" in caplog.text
     final = _streams_of(tmp_path / "o.mp4")
     assert len(final["video"]) == 500 and max(final["audio"]) > 19.8 and m.failure() is None
+
+
+def test_mac_mux_worker_can_report_large_errors_before_reading_input(tmp_path, monkeypatch):
+    from kukkiri import mux
+
+    spawn = subprocess.Popen
+
+    def noisy_worker(args, **kwargs):
+        script = "import sys; sys.stderr.write('x' * 1048576 + 'failed'); sys.stderr.flush(); sys.exit(7)"
+        return spawn([args[0], "-c", script], **kwargs)
+
+    monkeypatch.setattr(mux.sys, "platform", "darwin")
+    monkeypatch.setattr(mux.subprocess, "Popen", noisy_worker)
+    worker = mux.GrowingMp4(tmp_path / "src", tmp_path / "dst", 24, 1)
+    try:
+        assert worker._proc.wait(timeout=10) == 7
+        assert "code 7" in str(worker.error) and str(worker.error).endswith("failed")
+        assert len(str(worker.error)) < 2100
+    finally:
+        worker.close(stopping=True)

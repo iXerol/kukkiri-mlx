@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 from fractions import Fraction
 from pathlib import Path
@@ -188,11 +189,18 @@ class GrowingMp4:
             sar_num, sar_den = map(str, sar) if sar else ("", "")
             # PyAV and OpenCV bundle incompatible Objective-C FFmpeg classes.
             # Keep the PyAV muxer in its own process with the same input pipe.
-            self._proc = subprocess.Popen(
-                [sys.executable, "-m", "kukkiri.mux", str(src), str(out), str(fps), str(duration_s), codec,
-                 str(live_dir) if live_dir else "", sar_num, sar_den],
-                stdin=subprocess.PIPE, stderr=subprocess.PIPE,
-            )
+            # The encoder may still be writing stdin when PyAV emits warnings.
+            # A stderr pipe drained only on close can deadlock both processes.
+            self._stderr = tempfile.TemporaryFile()
+            try:
+                self._proc = subprocess.Popen(
+                    [sys.executable, "-m", "kukkiri.mux", str(src), str(out), str(fps), str(duration_s), codec,
+                     str(live_dir) if live_dir else "", sar_num, sar_den],
+                    stdin=subprocess.PIPE, stderr=self._stderr,
+                )
+            except BaseException:
+                self._stderr.close()
+                raise
             self.stdin = self._proc.stdin
             return
         rfd, wfd = os.pipe()
@@ -203,12 +211,16 @@ class GrowingMp4:
 
     def close(self, stopping: bool = False) -> None:
         if self._proc is not None:
+            if self._stderr.closed:
+                return
             if stopping and self._proc.poll() is None:
                 self._proc.terminate()
-            _, err = self._proc.communicate()
-            details = err.decode(errors="replace")
+            self._proc.communicate()
+            with self._stderr as err:
+                err.seek(max(0, err.seek(0, os.SEEK_END) - 8192))
+                details = err.read().decode(errors="replace")
             if self._proc.returncode and not stopping:
-                self._error = RuntimeError(details[-2000:])
+                self._error = RuntimeError(f"PyAV exited with code {self._proc.returncode}: {details[-2000:]}")
             elif details.strip() and not stopping:
                 logger.warning("%s", details.rstrip())
             return
