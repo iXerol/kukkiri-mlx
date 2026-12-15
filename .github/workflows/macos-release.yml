@@ -37,7 +37,7 @@ jobs:
           bash -n packaging/macos/smoke.sh
 
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
@@ -73,7 +73,7 @@ jobs:
   sign:
     if: github.event_name == 'release' && github.repository == 'iXerol/kukkiri-mlx'
     needs: [build, test-linux]
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
@@ -124,7 +124,7 @@ jobs:
     if: >-
       !cancelled() && needs.build.result == 'success' &&
       (needs.notarize.result == 'success' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
