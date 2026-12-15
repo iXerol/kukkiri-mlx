@@ -1,6 +1,13 @@
 <img src="docs/media/logo.png" width="96" alt="kukkiri logo">
 
-# kukkiri
+# kukkiri-mlx
+
+This fork of [treehog2/kukkiri](https://github.com/treehog2/kukkiri) adds experimental
+**MLX support for Apple Silicon**. It keeps kukkiri's CLI, desktop app, detection,
+tracking and compositing. On Mac, PyTorch MPS handles detection and kiyo-v4.
+MLX runs the LTX pass for both `kiyo-ltx-v1.1` and `kiyo-ltx-v1`.
+
+[Install on Mac](#mac-apple-silicon-experimental) · [Set up kiyo-ltx with MLX](docs/kiyo-ltx.md#apple-silicon-experimental)
 
 Restore mosaic-censored video. kukkiri finds the pixelated areas in every frame, follows them through the scene and
 rebuilds what is under them, then writes the result back into the original video with its sound. It streams the
@@ -23,6 +30,8 @@ normally censored.
 - With pip: Python 3.10+ and `ffmpeg` on the `PATH` (the Windows app includes both)
 
 ## Install
+
+The Windows installer and Linux instructions below use upstream kukkiri.
 
 ### Windows
 
@@ -54,16 +63,26 @@ Details, the desktop app, several GPUs and memory settings: [Linux guide](docs/l
 
 ### Mac (Apple Silicon, experimental)
 
-```
-brew install ffmpeg
-git clone https://github.com/treehog2/kukkiri && cd kukkiri
-python3 -m venv .venv && source .venv/bin/activate    # Python 3.10 or newer
-pip install .
-kukkiri restore input.mp4
+Use Python 3.11 or newer for MLX. Clone this fork and set up the base package first.
+The command remains `kukkiri`.
+
+```sh
+brew install ffmpeg gh
+gh repo clone iXerol/kukkiri-mlx
+cd kukkiri-mlx
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
 ```
 
-- `restore` with kiyo-v4 and `add-mosaic` work; kiyo-ltx has an [experimental MLX backend](docs/kiyo-ltx.md#apple-silicon-experimental). Side-by-side VR works with both lenses on Apple Silicon.
-- A 2-minute 720p film takes about 2 minutes on a high-end chip; smaller chips will be slower.
+For **kiyo-ltx**, follow the [MLX setup guide](docs/kiyo-ltx.md#apple-silicon-experimental)
+in the same virtual environment. It installs the MLX extra and pins
+[`ltx-core-mlx` from xocialize/ltx-2-mlx](https://github.com/xocialize/ltx-2-mlx/tree/c952c8f601e4fc5371d91b609ef5e0d85ba23751/packages/ltx-core-mlx).
+The fork loads kukkiri's Transformer and prompt weights directly and uses the split
+video VAE from [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/ltx-2.5-mlx).
+
+- The base installation supports `kukkiri restore input.mp4` with kiyo-v4 and `kukkiri add-mosaic`.
+- Side-by-side VR supports both equirectangular and fisheye lenses.
 - kiyo-v4 uses about 3 GB of memory at 1080p and 9 GB at 4K; `--max-1080p` lowers that.
 
 ### ComfyUI
