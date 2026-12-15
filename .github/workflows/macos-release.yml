@@ -1,0 +1,83 @@
+name: macOS release
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Apple Silicon runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(uname -m)" = arm64
+          brew install python@3.13 ffmpeg
+          "$(brew --prefix python@3.13)/bin/python3.13" -m venv .venv
+          .venv/bin/python -m pip install '.[mlx]' 'PySide6-Essentials>=6.8' psutil
+          gh api repos/xocialize/ltx-2-mlx/tarball/c952c8f601e4fc5371d91b609ef5e0d85ba23751 > "$RUNNER_TEMP/core.tar.gz"
+          mkdir "$RUNNER_TEMP/core"
+          tar -xzf "$RUNNER_TEMP/core.tar.gz" -C "$RUNNER_TEMP/core" --strip-components=1
+          cp -R "$RUNNER_TEMP/core/packages/ltx-core-mlx/src/ltx_core_mlx" .venv/lib/python3.13/site-packages/
+          cp "$RUNNER_TEMP/core/LICENSE" .venv/lib/python3.13/site-packages/ltx_core_mlx/LICENSE
+      - name: Build and test packaged runtime
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          .venv/bin/python packaging/macos/build.py
+          bash packaging/macos/smoke.sh
+          ditto -c -k --keepParent "dist/Kukkiri MLX.app" macOS-arm64-adhoc.zip
+      - name: Test Qt on macOS
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          .venv/bin/python -m pip install pytest
+          .venv/bin/python -m pytest -q tests/test_{when_done,update_check,queue_order,weights_folder,profiles}.py \
+            tests/test_failures.py::test_health_lines_are_never_read_as_progress \
+            tests/test_amd.py::test_the_apps_amd_meter_reads_the_largest_card
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macOS-arm64-adhoc
+          path: macOS-arm64-adhoc.zip
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    if: github.event_name == 'release' && github.repository == 'iXerol/kukkiri-mlx'
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: macOS-arm64-adhoc
+      - run: ditto -x -k macOS-arm64-adhoc.zip dist
+      - name: Sign and notarize
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: bash packaging/macos/release.sh
+      - name: Verify signed runtime and attach to published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          bash packaging/macos/smoke.sh
+          gh release upload "$RELEASE_TAG" Kukkiri-MLX-macOS-arm64.zip

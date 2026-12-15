@@ -85,6 +85,26 @@ video VAE from [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/
 - Side-by-side VR supports both equirectangular and fisheye lenses.
 - kiyo-v4 uses about 3 GB of memory at 1080p and 9 GB at 4K; `--max-1080p` lowers that.
 
+#### Build a local Mac app
+
+See [macOS releases](packaging/macos/README.md) for the GitHub Actions build, Developer ID signing and notarization.
+
+Use an Apple Silicon Mac with Xcode Command Line Tools, Homebrew Python and
+Homebrew FFmpeg. Start with a dedicated virtual environment and finish the
+[MLX setup](docs/kiyo-ltx.md#apple-silicon-experimental) above. The builder
+copies the environment's installed packages into the app.
+
+```sh
+python -m pip install 'PySide6-Essentials>=6.8' psutil
+python packaging/macos/build.py
+open "dist/Kukkiri MLX.app"
+```
+
+Drag the app into Applications. Choose **Advanced → Weights folder** to reuse
+existing weights. Finder launches do not inherit your shell profile.
+The app uses a local ad hoc signature and has not been notarized. Move the
+previous build out of `dist` before rebuilding.
+
 ### ComfyUI
 
 [ComfyUI-kukkiri](https://github.com/treehog2/ComfyUI-kukkiri) adds Kukkiri Mosaic Restore and Kukkiri Mosaic Add
