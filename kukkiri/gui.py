@@ -643,6 +643,9 @@ class MainWindow(QMainWindow):
 
         card_gb = max((gb for _, _, gb in self.gpus), default=0.0)
         pc_gb = (ram_bytes()[1] or 0) / 2**30
+        if MAC:
+            # Metal shares physical RAM. The worker clamps this to the Metal working set.
+            card_gb = pc_gb
         self.gpu_memory, self.ram_limit, self.gpu_time = QComboBox(), QComboBox(), QComboBox()
         for box, key, default, values, unit in ((self.gpu_memory, "gpu_memory", "All (default)",
                                                  [v for v in (8, 12, 16, 24, 32, 48) if v < card_gb - 0.5], "GB"),
@@ -701,7 +704,7 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         for key, field in (("Settings profile", profile_row), ("Model", self.model), ("Weights folder", self._weights_row()),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
-                           ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
+                           ("Detection sensitivity", self.sensitivity), ("VR video", self.vr),
                            ("kiyo-ltx strength", self.ltx_strength), ("kiyo-ltx minimum area size", self.ltx_min_size),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
@@ -709,8 +712,8 @@ class MainWindow(QMainWindow):
                            ("", self.keep_fps),
                            ("", patch_row),
                            ("", resource_row),
-                           *([] if MAC else [("GPU memory", self.gpu_memory)]), ("RAM", self.ram_limit),
-                           *([] if MAC else [("GPU time", self.gpu_time)])):
+                           ("GPU memory", self.gpu_memory), ("RAM", self.ram_limit),
+                           ("GPU time", self.gpu_time)):
             label = QLabel()
             if key:
                 self._t(label.setText, key)
@@ -894,6 +897,8 @@ class MainWindow(QMainWindow):
         self.model.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _check_update(self) -> None:
+        if MAC:
+            return
         from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
         from kukkiri import __version__, update
@@ -914,8 +919,6 @@ class MainWindow(QMainWindow):
         areply.finished.connect(lambda: self._announce_reply(areply))
 
     def _start_update_check(self) -> None:
-        if MAC:
-            return
         from PySide6.QtNetwork import QNetworkRequest
 
         from kukkiri import update
@@ -1228,8 +1231,8 @@ class MainWindow(QMainWindow):
         self._retranslate()
 
     def _update_limits_label(self) -> None:
-        boxes = [("RAM", self.ram_limit, "GB")] if MAC else [("GPU memory", self.gpu_memory, "GB"),
-                                                             ("RAM", self.ram_limit, "GB"), ("GPU time", self.gpu_time, "%")]
+        boxes = [("GPU memory", self.gpu_memory, "GB"),
+                 ("RAM", self.ram_limit, "GB"), ("GPU time", self.gpu_time, "%")]
         on = [f"{tr(name)} {box.currentData()}{' GB' if unit == 'GB' else '%'}" for name, box, unit in boxes
               if box.currentData()]
         self.limits_label.setText(tr("Limits on") + ": " + ", ".join(on) if on else "")
@@ -1720,7 +1723,7 @@ class MainWindow(QMainWindow):
             args += ["--ltx-strength", f"{self.ltx_strength.value():g}"]
         if round(self.ltx_min_size.value()) != LTX_MIN_SIZE_PCT and is_ltx(version_of(model)):
             args += ["--ltx-min-size", f"{self.ltx_min_size.value():g}"]
-        if self.vr.currentData() and not MAC:
+        if self.vr.currentData():
             args += ["--vr", "sbs"] + (["--vr-lens", "fisheye"] if self.vr.currentData() == "sbs-fisheye" else [])
         args += self._gpu_args()
         if self.codec.currentData() != "h264":
@@ -1728,7 +1731,7 @@ class MainWindow(QMainWindow):
         if self.quality.currentData() != "same":
             args += ["--quality", self.quality.currentData()]
         for flag, box in (("--gpu-memory", self.gpu_memory), ("--ram", self.ram_limit), ("--gpu-time", self.gpu_time)):
-            if box.currentData() and not (MAC and flag != "--ram"):
+            if box.currentData():
                 args += [flag, box.currentData()]
         if job.start:
             args += ["--start", job.start]

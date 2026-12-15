@@ -10,6 +10,37 @@ from kukkiri import gui
 
 
 @pytest.fixture
+def mac_settings(monkeypatch):
+    monkeypatch.setattr(gui, "MAC", True)
+    monkeypatch.setattr("kukkiri.health.ram_bytes", lambda: (16 << 30, 32 << 30))
+
+
+@pytest.mark.parametrize("lens", ["sbs", "sbs-fisheye"])
+def test_mac_restore_options(mac_settings, window, tmp_path, monkeypatch, lens):
+    window.advanced_btn.setChecked(True)
+    for box, value in ((window.vr, lens), (window.gpu_memory, "12"), (window.ram_limit, "24"), (window.gpu_time, "75")):
+        assert box.parent() is not None and not box.isHidden()
+        box.setCurrentIndex(box.findData(value))
+        assert box.currentData() == value
+    assert all(value in window.limits_label.text() for value in ("12 GB", "24 GB", "75%"))
+    video = tmp_path / "input.mp4"
+    video.touch()
+    window.add_files([str(video)])
+    window.patch.setChecked(True)
+    args = []
+    monkeypatch.setattr(gui.QProcess, "start", lambda self, exe, argv: args.extend(argv))
+    try:
+        window._next()
+    finally:
+        window.proc = None
+        window.current = None
+    for flag, value in (("--vr", "sbs"), ("--gpu-memory", "12"), ("--ram", "24"), ("--gpu-time", "75")):
+        assert args[args.index(flag) + 1] == value
+    assert ("--vr-lens" in args) == (lens == "sbs-fisheye")
+    assert "--patch" not in args and "--gpu" not in args
+
+
+@pytest.fixture
 def window(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
 

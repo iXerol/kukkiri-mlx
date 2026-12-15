@@ -3,6 +3,13 @@ import pytest
 from kukkiri import cli
 
 
+@pytest.fixture(autouse=True)
+def isolate_cli(monkeypatch):
+    # A simulated restore must not trigger os._exit in a later CLI test.
+    monkeypatch.setattr(cli, "_RAN", [False])
+    monkeypatch.setattr("kukkiri.health.start_log_file", lambda command: None)
+
+
 def _args(monkeypatch, argv):
     seen = {}
     monkeypatch.setattr(cli, "_restore", lambda a: seen.setdefault("args", a) and 0)

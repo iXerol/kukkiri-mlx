@@ -23,6 +23,14 @@ def _gb(n: float) -> str:
 
 
 def ram_bytes() -> tuple[int | None, int | None]:
+    if sys.platform == "darwin":
+        try:
+            import psutil
+
+            memory = psutil.virtual_memory()
+            return memory.available, memory.total
+        except (ImportError, OSError):
+            return None, None
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
