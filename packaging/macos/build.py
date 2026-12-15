@@ -59,9 +59,11 @@ def relocate(path):
 
 
 def build():
-    version = os.getenv("RELEASE_TAG", "").removeprefix("v") or "0.1.0"
-    if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
-        sys.exit("Expected a release tag like v1.2.3")
+    tag = os.getenv("RELEASE_TAG") or "v0.1.0"
+    release = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+)(?:-beta\.[1-9][0-9]*)?", tag)
+    if release is None:
+        sys.exit("Expected a release tag like v1.2.3 or v1.2.3-beta.1")
+    version = release.group(1)
     mac.mkdir(parents=True)
     bin_dir.mkdir(parents=True)
     ignore = shutil.ignore_patterns("*.app", "config-*-darwin", "__pycache__", "*.pyc", "site-packages", "__editable__*",
