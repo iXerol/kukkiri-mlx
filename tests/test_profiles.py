@@ -78,3 +78,12 @@ def test_a_patch_file_is_left_out_with_the_options_the_restore_refuses_it_with()
                                              max_1080p=True))
     assert all(flag in refused for flag in gui.PATCH_REFUSES)
     assert not gui._NOISE_RE.search("kukkiri.remaster: no patch file for this video: its format is converted before it is restored")
+
+
+@pytest.mark.parametrize("version", ["ltx-v1", "ltx-v1.1"])
+def test_ltx_model_selection(window, version):
+    window.advanced_btn.setChecked(True)
+    window.model.setCurrentIndex(window.model.findData(f"kiyo-{version}"))
+    assert window._version() == version
+    assert window.ltx_strength.isEnabled() and not window.ltx_strength.isHidden()
+    assert window.ltx_min_size.isEnabled() and not window.ltx_min_size.isHidden()

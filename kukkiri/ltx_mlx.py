@@ -130,6 +130,10 @@ def codec_dir(weights_dir):
     from kukkiri.weights import _fetch
 
     folder = Path(weights_dir) / "mlx"
+    if Path(weights_dir).name == "ltx-v1.1" and not folder.exists():
+        previous = folder.parent.parent / "ltx-v1" / "mlx"
+        if all((previous / name).is_file() for name in ("vae_encoder.safetensors", "vae_decoder.safetensors")):
+            return previous
     folder.mkdir(parents=True, exist_ok=True)
     revision = "891eef810a598b93817afd2b592501a911290e21"
     base = f"{hf_hub()}/mlx-community/ltx-2.5-mlx/resolve/{revision}"
@@ -161,7 +165,7 @@ def _video_key(name):
     return not any(s in name for s in ("audio_", "av_ca_", "scale_shift_table_a2v_", "scale_shift_table_v2a_"))
 
 
-def _load_model(path):
+def _load_model(path, adapter=None, extra=0.0):
     import json
     import logging
 
@@ -192,21 +196,50 @@ def _load_model(path):
         else:
             shared.append(key)
 
-    def read(name):
-        t = source.get_tensor(keys[name])
+    def read_tensor(file, key):
+        t = file.get_tensor(key)
         if t.dtype == torch.bfloat16:
             return mx.array(t.view(torch.uint16).numpy()).view(mx.bfloat16)
         return mx.array(t.numpy())
 
-    model.load_weights([(k, read(k)) for k in shared], strict=False)
+    class AdaptedLinear(nn.QuantizedLinear):
+        def __call__(self, x):
+            base = super().__call__(x)
+            update = (x @ self.lora_a.T) @ self.lora_b.T
+            return (base + update * extra).astype(base.dtype)
+
+    pairs = {}
+    if extra:
+        if adapter is None:
+            raise ValueError("Missing kiyo-ltx LoRA path")
+        lora = safe_open(adapter, framework="pt", device="cpu")
+        for key in lora.keys():
+            if not key.endswith(".lora_A.weight"):
+                continue
+            name = _key(key.removeprefix("diffusion_model.")).removesuffix(".lora_A.weight")
+            if not name.startswith("transformer_blocks.") or name + ".weight_scale" not in keys:
+                raise ValueError(f"Unsupported kiyo-ltx LoRA projection: {name}")
+            b_key = key.removesuffix(".lora_A.weight") + ".lora_B.weight"
+            rows, cols = expected[name + ".weight"]
+            rank, inputs = lora.get_slice(key).get_shape()
+            if inputs != cols or tuple(lora.get_slice(b_key).get_shape()) != (rows, rank):
+                raise ValueError(f"Incompatible kiyo-ltx LoRA shape: {name}")
+            pairs[name] = (key, b_key)
+        if not pairs:
+            raise ValueError("No kiyo-ltx LoRA projections found")
+
+    model.load_weights([(k, read_tensor(source, keys[k])) for k in shared], strict=False)
     model.eval()
     # Reserve room for the split VAE, shared layers, activations and one
     # transient block. Kiyo's INT8 blocks occupy about 256 MiB each.
-    keep = min(config.num_layers, max(0, (mx.get_memory_limit() - (7 << 30)) // (288 << 20)))
+    block_bytes = 288 << 20
+    if pairs:
+        block_bytes += Path(adapter).stat().st_size // config.num_layers
+    keep = min(config.num_layers, max(0, (mx.get_memory_limit() - (7 << 30)) // block_bytes))
     logging.getLogger(__name__).info("MLX: keeping %d/%d Transformer blocks resident", keep, config.num_layers)
 
     def bind(block, index):
-        state = {k.split(".", 2)[2]: read(k) for k in groups[index]}
+        state = {k.split(".", 2)[2]: read_tensor(source, keys[k]) for k in groups[index]}
         modules = dict(block.named_modules())
         for name, layer in modules.items():
             scale = state.pop(name + ".weight_scale", None)
@@ -219,7 +252,12 @@ def _load_model(path):
             scales = mx.repeat(scale[:, None], w.shape[1] // 64, axis=1).astype(mx.bfloat16)
             offsets = -128 * scales
             mx.eval(packed, scales, offsets)
-            quant = nn.QuantizedLinear(w.shape[1], w.shape[0], "bias" in layer, group_size=64, bits=8)
+            pair = pairs.get(f"transformer_blocks.{index}.{name}")
+            linear = AdaptedLinear if pair else nn.QuantizedLinear
+            quant = linear(w.shape[1], w.shape[0], "bias" in layer, group_size=64, bits=8)
+            if pair:
+                quant.lora_a = read_tensor(lora, pair[0]).astype(mx.bfloat16)
+                quant.lora_b = read_tensor(lora, pair[1]).astype(mx.bfloat16)
             quant.weight, quant.scales, quant.biases = packed, scales, offsets
             if "bias" in layer:
                 quant.bias = state.pop(name + ".bias")
@@ -247,14 +285,17 @@ def _load_model(path):
 class MlxRestorer:
     canvas = 512
 
-    def __init__(self, weights_dir):
+    def __init__(self, weights_dir, *, version=None, strength=1.0, adapter=None):
         import mlx.core as mx
-        from kukkiri.weights import ltx_paths
+        from kukkiri.weights import adapter_extra, lora_path, ltx_paths
 
-        transformer, _, prompt = ltx_paths(Path(weights_dir))
+        transformer, _, prompt = ltx_paths(Path(weights_dir), version)
+        extra = adapter_extra(version, strength)
+        if extra and adapter is None:
+            adapter = lora_path(weights_dir, version)
         self.codec = MlxVideoCodec(codec_dir(weights_dir))
         self.context = mx.load(str(prompt))["video_encoding"].astype(mx.bfloat16)
-        self.model, self.block_provider = _load_model(transformer)
+        self.model, self.block_provider = _load_model(transformer, adapter, extra)
 
     def warm(self, n_frames):
         # MLX compiles on demand. Avoid a separate full-length dummy clip.

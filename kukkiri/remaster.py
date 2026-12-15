@@ -259,7 +259,7 @@ def _load_full_frame(weights_dir: Path, cfg: RemasterConfig):
     if device.pick() is Device.MPS:
         from kukkiri.ltx_mlx import MlxRestorer
 
-        return MlxRestorer(weights_dir)
+        return MlxRestorer(weights_dir, **_ltx_strength(weights_dir, cfg))
     from kukkiri.ltx import LtxRestorer
 
     return LtxRestorer(weights_dir, compile=False, resident_blocks=_ltx_resident_blocks(), **_ltx_strength(weights_dir, cfg))
@@ -392,7 +392,7 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     if cfg.ltx and device.pick() is Device.MPS:
         from kukkiri.ltx_mlx import MlxRestorer
 
-        restorer.ltx = MlxRestorer(weights_dir)
+        restorer.ltx = MlxRestorer(weights_dir, **_ltx_strength(weights_dir, cfg))
         restorer.ltx_min_size = cfg.ltx_min_size
     elif cfg.ltx:
         from kukkiri.ltx import LtxRestorer

@@ -287,9 +287,6 @@ def _restore(args) -> int:
     if mlx:
         from kukkiri import ltx_mlx
 
-        if getattr(args, "ltx_strength", None) not in (None, 1.0):
-            print("error: MLX supports only --ltx-strength 1.0", file=sys.stderr)
-            return 1
         if issue := ltx_mlx.problem():
             print(f"error: {issue}", file=sys.stderr)
             return 1

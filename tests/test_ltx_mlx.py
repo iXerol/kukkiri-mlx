@@ -48,12 +48,11 @@ class MlxRoutingTests(unittest.TestCase):
 
         with patch.object(cli, "pick", return_value=cli.Device.MPS), patch("kukkiri.ltx_mlx.problem", return_value=None), \
                 patch("kukkiri.weights.download") as download:
-            for flags, message in ((["--vr", "sbs", "--full-frame"], "full-frame"), (["--ltx-strength", "0.9"], "strength")):
-                output = StringIO()
-                with redirect_stderr(output), self.assertRaises(SystemExit) as error:
-                    cli.main(["restore", "clip.mp4", "--model", "kiyo-ltx-v1", *flags])
-                self.assertEqual(error.exception.code, 1)
-                self.assertIn(message, output.getvalue())
+            output = StringIO()
+            with redirect_stderr(output), self.assertRaises(SystemExit) as error:
+                cli.main(["restore", "clip.mp4", "--model", "kiyo-ltx-v1.1", "--vr", "sbs", "--full-frame"])
+            self.assertEqual(error.exception.code, 1)
+            self.assertIn("full-frame", output.getvalue())
             download.assert_not_called()
 
     def test_apple_loaders(self):
@@ -61,7 +60,7 @@ class MlxRoutingTests(unittest.TestCase):
 
         from kukkiri import remaster
 
-        cfg = remaster.RemasterConfig(ltx=True)
+        cfg = remaster.RemasterConfig(ltx=True, version="ltx-v1.1", ltx_strength=0.9)
         with patch.object(remaster.device, "pick", return_value=remaster.Device.MPS), \
                 patch("kukkiri.ltx_mlx.MlxRestorer") as model, \
                 patch("kukkiri.detector.CensorDetector"), patch("kukkiri.restorer.VideoRestorer"), \
@@ -71,6 +70,11 @@ class MlxRoutingTests(unittest.TestCase):
             _, restorer = remaster._build_models(Path("."), cfg, 0.2, 1)
             self.assertIs(restorer.ltx, model.return_value)
             self.assertEqual(restorer.ltx_min_size, cfg.ltx_min_size)
+            self.assertEqual(model.call_count, 2)
+            for call in model.call_args_list:
+                self.assertEqual(call.kwargs["version"], "ltx-v1.1")
+                self.assertEqual(call.kwargs["strength"], 0.9)
+                self.assertIn("adapter", call.kwargs)
 
 
 @unittest.skipUnless(os.getenv("KUKKIRI_MLX_DIR"), "requires split MLX VAE weights and Metal")
@@ -113,5 +117,31 @@ class MlxInferenceTests(unittest.TestCase):
                 streamed = MlxRestorer(folder)
                 self.assertIsNotNone(streamed.block_provider)
                 np.testing.assert_array_equal(streamed.restore_canvas(frames, frames[:1]), out)
+
+                from kukkiri.weights import lora_path, ltx_paths
+
+                version = "ltx-v1.1"
+                dest = Path(folder) / version
+                dest.mkdir()
+                transformer, _, prompt = ltx_paths(dest, version)
+                for path in (transformer, prompt):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    (Path(folder) / path.name).rename(path)
+                prefix = "diffusion_model.transformer_blocks.0.attn1.to_q.lora_"
+                mx.save_safetensors(str(lora_path(dest, version)), {
+                    prefix + "A.weight": mx.ones((1, 128)) / 128,
+                    prefix + "B.weight": mx.ones((128, 1)),
+                })
+                x = mx.ones((1, 128), dtype=mx.bfloat16)
+
+                def project(strength):
+                    r = MlxRestorer(dest, version=version, strength=strength)
+                    block = r.block_provider(0) if r.block_provider else r.model.model.transformer_blocks[0]
+                    return block.attn1.to_q(x).astype(mx.float32)
+
+                base = project(0)
+                np.testing.assert_allclose(np.array(project(0.5) - base), 0.5, atol=0.02)
+                mx.set_memory_limit(8 << 30)
+                np.testing.assert_allclose(np.array(project(1) - base), 1, atol=0.02)
             finally:
                 mx.set_memory_limit(old)

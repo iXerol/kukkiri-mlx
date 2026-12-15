@@ -110,7 +110,7 @@ def _patch_fits(args: list[str]) -> bool:
     return not PATCH_REFUSES & set(args)
 
 
-MODELS = [m for m in ALL_MODELS if not (MAC and is_ltx(version_of(m)))]
+MODELS = ALL_MODELS
 
 _PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, ([\d.]+) min left)?(?:, (\d+) fps)?")
 _LOG_NOISE_RE = re.compile(
@@ -679,7 +679,7 @@ class MainWindow(QMainWindow):
         for key, field in (("Settings profile", profile_row), ("Model", self.model), ("Weights folder", self._weights_row()),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
                            ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
-                           *([] if MAC else [("kiyo-ltx strength", self.ltx_strength), ("kiyo-ltx minimum area size", self.ltx_min_size)]),
+                           ("kiyo-ltx strength", self.ltx_strength), ("kiyo-ltx minimum area size", self.ltx_min_size),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
@@ -1646,9 +1646,9 @@ class MainWindow(QMainWindow):
             args.append("--skip-check")
         if self.keep_fps.isChecked():
             args.append("--keep-fps")
-        if round(self.ltx_strength.value(), 2) != 1.0 and is_ltx(version_of(model)) and not MAC:
+        if round(self.ltx_strength.value(), 2) != 1.0 and is_ltx(version_of(model)):
             args += ["--ltx-strength", f"{self.ltx_strength.value():g}"]
-        if round(self.ltx_min_size.value()) != LTX_MIN_SIZE_PCT and is_ltx(version_of(model)) and not MAC:
+        if round(self.ltx_min_size.value()) != LTX_MIN_SIZE_PCT and is_ltx(version_of(model)):
             args += ["--ltx-min-size", f"{self.ltx_min_size.value():g}"]
         if self.vr.currentData() and not MAC:
             args += ["--vr", "sbs"] + (["--vr-lens", "fisheye"] if self.vr.currentData() == "sbs-fisheye" else [])

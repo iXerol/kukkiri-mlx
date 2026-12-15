@@ -63,18 +63,21 @@ gh repo clone xocialize/ltx-2-mlx "$VIRTUAL_ENV/ltx-2-mlx" -- --branch ltx-2.5
 git -C "$VIRTUAL_ENV/ltx-2-mlx" checkout c952c8f
 site_dir=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
 echo "$VIRTUAL_ENV/ltx-2-mlx/packages/ltx-core-mlx/src" > "$site_dir/ltx_core_mlx.pth"
-kukkiri restore input.mp4 --model kiyo-ltx-v1
+kukkiri restore input.mp4 --model kiyo-ltx-v1.1 --ltx-strength 0.9
 ```
 
 The first run downloads the standard kiyo-ltx weights and an additional
 1.45 GB for the split convolutional VAE from
 [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/ltx-2.5-mlx).
 Set `KUKKIRI_MLX_DIR` to reuse a local directory containing
-`vae_encoder.safetensors` and `vae_decoder.safetensors`. The Transformer
-and prompt come from kiyo-ltx-v1. The signed INT8 weights are repacked
+`vae_encoder.safetensors` and `vae_decoder.safetensors`. Both versions use the same prompt and MLX VAE.
+The Mac app offers both under Advanced → Model. For kiyo-ltx-v1 the Transformer
+already includes the restoration LoRA, so MLX applies only the difference
+from strength 1.0. For kiyo-ltx-v1.1 MLX applies its separate LoRA to
+the shared LTX-2.5 distilled Transformer at the requested strength. The signed INT8 weights are repacked
 in memory for MLX affine projections. Numerical parity with CUDA is unverified.
 
-Only strength 1.0 is supported. Both SBS lenses use the VR detector. Each eye
+Both SBS lenses use the VR detector. Each eye
 is processed separately. VR cannot be combined with `--full-frame`.
 
 ```sh
