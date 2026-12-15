@@ -12,6 +12,11 @@ from kukkiri.gui import QApplication, MainWindow
 app = QApplication([])
 window = MainWindow()
 assert window.model.findData("kiyo-ltx-v1.1") >= 0
+window.advanced_btn.setChecked(True)
+assert window.vr.findData("sbs-fisheye") >= 0
+assert window.gpu_memory.count() > 1
+assert all(box.parent() is not None and not box.isHidden()
+           for box in (window.vr, window.gpu_memory, window.ram_limit, window.gpu_time))
 '
 test -f "$PYTHONHOME"/lib/python*/site-packages/mlx/lib/mlx.metallib
 test -d "$PYTHONHOME"/lib/python*/site-packages/ltx_core_mlx

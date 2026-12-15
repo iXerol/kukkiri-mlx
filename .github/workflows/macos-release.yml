@@ -8,11 +8,39 @@ permissions:
   contents: read
 
 jobs:
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libegl1 libgl1
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          python -m pip install pytest 'PySide6-Essentials>=6.8' psutil numpy opencv-python-headless safetensors
+      - name: Test portable CLI and Qt behavior
+        run: |
+          python -m pytest -q tests/test_{when_done,update_check,queue_order,weights_folder,profiles,setup_options}.py \
+            tests/test_{apple_backend,ltx_mlx,ltx_shared_base,limits_budget,vr,sw_video,weights_root}.py \
+            tests/test_mux.py::test_mac_mux_worker_can_report_large_errors_before_reading_input \
+            tests/test_failures.py::test_health_lines_are_never_read_as_progress \
+            tests/test_amd.py::test_the_apps_amd_meter_reads_the_largest_card
+          bash -n packaging/macos/sign-release.sh
+          bash -n packaging/macos/smoke.sh
+
   build:
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Prepare Apple Silicon runtime
@@ -28,56 +56,123 @@ jobs:
           tar -xzf "$RUNNER_TEMP/core.tar.gz" -C "$RUNNER_TEMP/core" --strip-components=1
           cp -R "$RUNNER_TEMP/core/packages/ltx-core-mlx/src/ltx_core_mlx" .venv/lib/python3.13/site-packages/
           cp "$RUNNER_TEMP/core/LICENSE" .venv/lib/python3.13/site-packages/ltx_core_mlx/LICENSE
-      - name: Build and test packaged runtime
+      - name: Build and archive the macOS app
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           .venv/bin/python packaging/macos/build.py
-          bash packaging/macos/smoke.sh
           ditto -c -k --keepParent "dist/Kukkiri MLX.app" macOS-arm64-adhoc.zip
-      - name: Test Qt on macOS
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          .venv/bin/python -m pip install pytest
-          .venv/bin/python -m pytest -q tests/test_{when_done,update_check,queue_order,weights_folder,profiles}.py \
-            tests/test_failures.py::test_health_lines_are_never_read_as_progress \
-            tests/test_amd.py::test_the_apps_amd_meter_reads_the_largest_card
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: macOS-arm64-adhoc
           path: macOS-arm64-adhoc.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  sign:
+    if: github.event_name == 'release' && github.repository == 'iXerol/kukkiri-mlx'
+    needs: [build, test-linux]
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: macOS-arm64-adhoc
+      - run: ditto -x -k macOS-arm64-adhoc.zip dist
+      - name: Sign with Developer ID
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash packaging/macos/sign-release.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macOS-arm64-signed
+          path: macOS-arm64-signed.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  notarize:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: macOS-arm64-signed
+      - run: python -m pip install boto3 'PyJWT[crypto]'
+      - name: Submit the signed app to Apple
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: python packaging/macos/notarize.py macOS-arm64-signed.zip
+
+  test-macos:
+    needs: [build, notarize]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.notarize.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ needs.notarize.result == 'success' && 'macOS-arm64-signed' || 'macOS-arm64-adhoc' }}
+      - name: Verify and test the packaged app
+        env:
+          NOTARIZED: ${{ needs.notarize.result == 'success' }}
+        run: |
+          if [[ "$NOTARIZED" == true ]]; then
+            ditto -x -k macOS-arm64-signed.zip dist
+            xcrun stapler staple "dist/Kukkiri MLX.app"
+            xcrun stapler validate "dist/Kukkiri MLX.app"
+            spctl --assess --type execute --verbose "dist/Kukkiri MLX.app"
+          else
+            ditto -x -k macOS-arm64-adhoc.zip dist
+          fi
+          codesign --verify --deep --strict "dist/Kukkiri MLX.app"
+          bash packaging/macos/smoke.sh
+      - name: Archive the tested release app
+        if: needs.notarize.result == 'success'
+        run: ditto -c -k --keepParent "dist/Kukkiri MLX.app" Kukkiri-MLX-macOS-arm64.zip
+      - uses: actions/upload-artifact@v7.0.2
+        if: needs.notarize.result == 'success'
+        with:
+          name: macOS-arm64-notarized
+          path: Kukkiri-MLX-macOS-arm64.zip
+          if-no-files-found: error
           compression-level: 0
           retention-days: 3
 
   publish:
     if: github.event_name == 'release' && github.repository == 'iXerol/kukkiri-mlx'
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 90
+    needs: [test-linux, test-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: macOS-arm64-adhoc
-      - run: ditto -x -k macOS-arm64-adhoc.zip dist
-      - name: Sign and notarize
-        env:
-          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-        run: bash packaging/macos/release.sh
-      - name: Verify signed runtime and attach to published release
+          name: macOS-arm64-notarized
+      - name: Attach the tested ZIP to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          bash packaging/macos/smoke.sh
-          gh release upload "$RELEASE_TAG" Kukkiri-MLX-macOS-arm64.zip
+        run: gh release upload "$RELEASE_TAG" Kukkiri-MLX-macOS-arm64.zip

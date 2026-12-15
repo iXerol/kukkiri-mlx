@@ -54,6 +54,7 @@ def relocate(path):
             edits.extend(["-change", dep, relative])
     if edits:
         path.chmod(0o755)
+        run("codesign", "--remove-signature", path)
         run("install_name_tool", *edits, path)
         run("codesign", "--force", "--sign", "-", path)
 

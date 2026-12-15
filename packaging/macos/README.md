@@ -5,11 +5,13 @@ uses no Apple credentials. Download the artifact and extract its inner ZIP
 with Archive Utility or `ditto -x -k` to preserve the bundle.
 
 Publishing a GitHub Release on this fork with a tag such as `v0.1.0` builds
-the same app, signs it with Developer ID Application, submits it to Apple,
-staples the ticket and checks Gatekeeper. Only after verification does the
-workflow attach `Kukkiri-MLX-macOS-arm64.zip` to the published release.
-A failed build leaves the release without a new Mac asset. The upload
-will not overwrite an existing asset.
+the app on Apple Silicon and runs the portable CLI and Qt tests on Linux.
+After those jobs pass, a dedicated macOS job signs the app. A Linux job
+submits the signed ZIP through the Apple Notary API and waits for acceptance.
+A separate macOS test job staples the ticket, checks Gatekeeper, verifies
+the signature and runs the packaged app's smoke test. A Linux job then
+attaches the tested `Kukkiri-MLX-macOS-arm64.zip` to the release.
+The upload will not overwrite an existing asset.
 
 ## Signing setup
 
@@ -30,7 +32,7 @@ creates the certificate. Export the identity from **Keychain Access → My Certi
 Keep the private key, export password and Apple credentials out of the repository.
 Create a dedicated [App Store Connect Team API Key](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api)
 for notarization. Team keys apply across the team's apps. Give the key only the
-role needed for submission. The API key authenticates notarytool. The signing
+role needed for submission. The API key authenticates the Apple Notary API. The signing
 certificate and private key are still required for codesign.
 Run the following from this repository locally.
 
