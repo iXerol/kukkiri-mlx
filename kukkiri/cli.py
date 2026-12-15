@@ -932,6 +932,16 @@ def _check(args) -> int:
     return 0
 
 
+def _mac_gpu_selection_problem(args) -> str | None:
+    if sys.platform != "darwin":
+        return None
+    if getattr(args, "gpus", None):
+        return "--gpus requires NVIDIA GPUs. Omit it on macOS to use the default device."
+    if getattr(args, "gpu", None) is not None:
+        return "--gpu cannot select a device on macOS. Omit it to use the default device."
+    return None
+
+
 def _gpu_count() -> int | None:
     import subprocess
 
@@ -1096,6 +1106,8 @@ def main(argv: list[str] | None = None) -> None:
     est.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
     est.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (AMD: as PyTorch lists them; default: the first)")
     args = p.parse_args(argv)
+    if problem := _mac_gpu_selection_problem(args):
+        p.error(problem)
     if getattr(args, "gpus", None):
         args.gpu = _parse_gpus(args.gpus)[0]
     if getattr(args, "gpu", None) is not None:

@@ -60,6 +60,7 @@ def test_live_is_handed_to_the_restore_as_its_live_folder(monkeypatch, tmp_path,
 
 
 def test_live_is_refused_where_no_live_stream_is_written(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "_mac_gpu_selection_problem", lambda args: None)
     monkeypatch.setattr(cli, "_gpu_count", lambda: 2)
     assert "--gpus" in cli._live_problem(_args(monkeypatch, ["restore", "in.mp4", "--live", "x", "--gpus", "0,1"]))
     assert "one video" in cli._live_problem(_args(monkeypatch, ["restore", "a.mp4", "b.mp4", "--live", "x"]))
@@ -68,3 +69,15 @@ def test_live_is_refused_where_no_live_stream_is_written(monkeypatch, tmp_path):
     assert "not a folder" in cli._live_problem(_args(monkeypatch, ["restore", "a.mp4", "--live", str(tmp_path / "f")]))
     assert cli._live_problem(_args(monkeypatch, ["restore", "a.mp4", "--live", "x", "--start", "10"])) is None
     assert cli._live_problem(_args(monkeypatch, ["restore", "a.mp4"])) is None
+
+
+
+@pytest.mark.parametrize("flags", [["--gpu", "0"], ["--gpus", "all"]])
+def test_mac_rejects_unsupported_gpu_selection_before_setup(monkeypatch, capsys, flags):
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.setattr(cli, "_gpu_count", lambda: pytest.fail("GPU enumeration should not run"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["restore", "in.mp4", *flags])
+    assert exc.value.code == 2
+    message = capsys.readouterr().err
+    assert flags[0] in message and "macOS" in message and "default device" in message

@@ -481,6 +481,7 @@ def test_the_apply_command(tmp_path, capsys):
                                           (["--full-frame"], "--full-frame"), (["--gpus", "0"], "--gpus"),
                                           (["--max-1080p"], "--max-1080p"), (["--vr", "sbs"], "--vr")])
 def test_patch_refuses_the_restores_it_cannot_describe(monkeypatch, flags, named):
+    monkeypatch.setattr(cli, "_mac_gpu_selection_problem", lambda args: None)
     seen = {}
     monkeypatch.setattr(cli, "_restore", lambda a: seen.setdefault("args", a) and 0)
     monkeypatch.setattr(cli, "env_problem", lambda: None)

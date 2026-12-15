@@ -852,6 +852,8 @@ class MainWindow(QMainWindow):
         areply.finished.connect(lambda: self._announce_reply(areply))
 
     def _start_update_check(self) -> None:
+        if MAC:
+            return
         from PySide6.QtNetwork import QNetworkRequest
 
         from kukkiri import update
