@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap
 from kukkiri.cli import LTX_MIN_SIZE_PCT, LTX_MIN_VRAM_GB, VIDEO_EXTS, _seconds, collect_videos
 from kukkiri.constants import DISCORD_INVITES, FORK_ISSUES_URL, FORK_REPO_URL, HF_REPO, PUBLIC_REPO
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
@@ -285,6 +285,26 @@ class SupportDialog(QDialog):
         layout.addWidget(buttons)
 
 
+def detail_button(parent, title: str, detail: str, *, mark: str = "", color: str | None = None) -> QToolButton:
+    button = QToolButton(parent)
+    if mark:
+        button.setText(mark)
+    else:
+        button.setIcon(parent.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation))
+    if color:
+        button.setStyleSheet(f"color: {color}; font-weight: 700;")
+    button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.setAccessibleName(tr(title))
+    button.setToolTip(tr(detail))
+
+    def show_detail() -> None:
+        QMessageBox.information(parent, button.accessibleName(), button.toolTip())
+
+    button.clicked.connect(show_detail)
+    return button
+
+
 class CheckDialog(QDialog):
 
     MARKS = {"ok": ("✓", "#3a9a5b"), "info": ("•", None), "warn": ("!", "#d08a1c"), "fail": ("✗", "#d8394f")}
@@ -337,12 +357,15 @@ class CheckDialog(QDialog):
             self.grid.addWidget(tail, 1, 0, 1, 3)
         for i, r in enumerate(rows):
             mark, color = self.MARKS.get(r["status"], ("•", None))
-            m = QLabel(mark)
-            if color:
+            title = tr(r["item"], **r.get("item_args", {}))
+            message = tr(r["detail"], **r.get("args", {}))
+            m = (detail_button(self, title, message, mark=mark, color=color)
+                 if r["status"] in ("warn", "fail") else QLabel(mark))
+            if color and isinstance(m, QLabel):
                 m.setStyleSheet(f"color: {color}; font-weight: 700;")
-            name = QLabel(tr(r["item"], **r.get("item_args", {})))
+            name = QLabel(title)
             name.setStyleSheet("font-weight: 600;")
-            detail = QLabel(tr(r["detail"], **r.get("args", {})))
+            detail = QLabel(message)
             detail.setWordWrap(True)
             detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             for c, w in enumerate((m, name, detail)):
@@ -635,19 +658,14 @@ class MainWindow(QMainWindow):
         self._t(self.gpu_memory.setToolTip, "The most graphics memory kukkiri aims to use. Lower it to leave room for games or other apps. kiyo-ltx needs at least 8 GB and gets slower with less.")
         self._t(self.ram_limit.setToolTip, "The most system memory kukkiri aims to use. Lower it if your PC slows down while restoring. Below 32 GB, kiyo-ltx gets slower.")
         self._t(self.gpu_time.setToolTip, "How much of the graphics card's time kukkiri takes. At 50%, it pauses as long as it works, so games and other apps stay smooth. Restoring takes longer.")
-        strength_info = QLabel()
-        strength_info.setPixmap(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(14, 14))
-        self._t(strength_info.setToolTip, LTX_STRENGTH_HELP)
-        size_info = QLabel()
-        size_info.setPixmap(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(14, 14))
-        self._t(size_info.setToolTip, LTX_MIN_SIZE_HELP)
+        strength_info = self._help_button("kiyo-ltx strength", LTX_STRENGTH_HELP)
+        size_info = self._help_button("kiyo-ltx minimum area size", LTX_MIN_SIZE_HELP)
         infos = {id(self.ltx_strength): strength_info, id(self.ltx_min_size): size_info}
         self.resource_heading = QLabel()
         self.resource_heading.setStyleSheet("font-weight: bold; margin-top: 6px")
         self._t(self.resource_heading.setText, "Resource use")
-        info = QLabel()
-        info.setPixmap(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(14, 14))
-        info.setStyleSheet("margin-top: 6px")
+        resource_help = "Still being tested. If kukkiri runs out of memory, set these back to their defaults."
+        info = self._help_button("Resource use", resource_help)
         resource_row = QWidget()
         row = QHBoxLayout(resource_row)
         row.setContentsMargins(0, 0, 0, 0)
@@ -655,10 +673,11 @@ class MainWindow(QMainWindow):
         row.addWidget(self.resource_heading)
         row.addWidget(info)
         row.addStretch()
-        for widget in (self.resource_heading, info):
-            self._t(widget.setToolTip, "Still being tested. If kukkiri runs out of memory, set these back to their defaults.")
-        patch_info = QLabel()
-        patch_info.setPixmap(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(14, 14))
+        self._t(self.resource_heading.setToolTip, resource_help)
+        patch_help = ("Also saves a small file with only what the restore changed. With the same original video, "
+                      "`kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed. "
+                      "Alpha: the format may still change.")
+        patch_info = self._help_button("Patch file", patch_help)
         patch_row = QWidget()
         row = QHBoxLayout(patch_row)
         row.setContentsMargins(0, 0, 0, 0)
@@ -666,8 +685,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.patch)
         row.addWidget(patch_info)
         row.addStretch()
-        for widget in (self.patch, patch_info):
-            self._t(widget.setToolTip, "Also saves a small file with only what the restore changed. With the same original video, `kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed. Alpha: the format may still change.")
+        self._t(self.patch.setToolTip, patch_help)
         self.profile = QComboBox()
         self.profile.setMinimumContentsLength(12)
         self._fill_profiles()
@@ -820,6 +838,8 @@ class MainWindow(QMainWindow):
         w = QWidget()
         w.setLayout(root)
         self.setCentralWidget(w)
+        if MAC:
+            self._setup_mac_menus()
 
         self.meters = Meters(max(0, self._gpu()))
         self.limits_label = QLabel()
@@ -835,6 +855,43 @@ class MainWindow(QMainWindow):
         self._retranslate()
         QTimer.singleShot(2000, self._check_update)
 
+
+    def _setup_mac_menus(self) -> None:
+        def add_menu(title: str) -> QMenu:
+            menu = self.menuBar().addMenu(tr(title))
+            self._t(menu.setTitle, title)
+            return menu
+
+        def add_action(menu, title, callback, shortcut=None, role=QAction.MenuRole.NoRole):
+            action = menu.addAction(tr(title))
+            action.setMenuRole(role)
+            if shortcut is not None:
+                action.setShortcut(shortcut)
+            action.triggered.connect(callback)
+            self._t(action.setText, title)
+            return action
+
+        standard = QKeySequence.StandardKey
+        file_menu = add_menu("File")
+        add_action(file_menu, "Add videos", self.add_btn.click, standard.Open)
+        add_action(file_menu, "Add folder", self.folder_btn.click, QKeySequence("Ctrl+Shift+O"))
+        add_action(file_menu, "Save log", self.save_log_btn.click, standard.Save)
+        file_menu.addSeparator()
+        add_action(file_menu, "Close Window", self.close, standard.Close)
+        quit_key = QKeySequence(standard.Quit)
+        preferences_key = QKeySequence(standard.Preferences)
+        add_action(file_menu, "Quit", self.close, QKeySequence("Ctrl+Q") if quit_key.isEmpty() else quit_key, QAction.MenuRole.QuitRole)
+        add_action(file_menu, "Settings…", self._show_settings, QKeySequence("Ctrl+,") if preferences_key.isEmpty() else preferences_key,
+                   QAction.MenuRole.PreferencesRole)
+
+        window_menu = add_menu("Window")
+        add_action(window_menu, "Minimize", self.showMinimized, QKeySequence("Ctrl+M"))
+        help_menu = add_menu("Help")
+        add_action(help_menu, "Support", self.support_btn.click)
+
+    def _show_settings(self) -> None:
+        self.advanced_btn.setChecked(True)
+        self.model.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _check_update(self) -> None:
         from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
@@ -1153,6 +1210,12 @@ class MainWindow(QMainWindow):
         elif box.clickedButton() is page:
             QDesktopServices.openUrl(QUrl(rel.page))
 
+
+    def _help_button(self, title: str, detail: str) -> QToolButton:
+        button = detail_button(self, title, detail)
+        self._t(button.setAccessibleName, title)
+        self._t(button.setToolTip, detail)
+        return button
 
     def _t(self, setter, key: str) -> None:
         self._texts.append((setter, key))

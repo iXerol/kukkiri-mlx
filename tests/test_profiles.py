@@ -87,3 +87,50 @@ def test_ltx_model_selection(window, version):
     assert window._version() == version
     assert window.ltx_strength.isEnabled() and not window.ltx_strength.isHidden()
     assert window.ltx_min_size.isEnabled() and not window.ltx_min_size.isHidden()
+
+
+def test_help_and_warning_icons_open_details(window, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    shown = []
+    monkeypatch.setattr(gui.QMessageBox, "information", lambda _parent, title, detail: shown.append((title, detail)))
+    window.advanced_btn.setChecked(True)
+    window.show()
+    button = next(b for b in window.findChildren(gui.QToolButton) if b.accessibleName() == "kiyo-ltx strength")
+    QTest.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
+    assert shown.pop() == ("kiyo-ltx strength", gui.LTX_STRENGTH_HELP)
+
+    class Result:
+        def readAllStandardOutput(self):
+            return b'{"status":"warn","item":"Test warning","detail":"Warning details"}'
+
+        def readAllStandardError(self):
+            return b""
+
+    monkeypatch.setattr(gui.CheckDialog, "run", lambda self: None)
+    dialog = gui.CheckDialog(window, [])
+    dialog.proc = Result()
+    dialog._done(0, None)
+    dialog.show()
+    warning = dialog.grid.itemAtPosition(0, 0).widget()
+    QTest.mouseClick(warning, QtCore.Qt.MouseButton.LeftButton)
+    assert shown == [("Test warning", "Warning details")]
+
+
+def test_mac_settings_open_advanced_from_the_keyboard(window, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    monkeypatch.setattr(gui, "MAC", True)
+    if not window.menuBar().actions():
+        window._setup_mac_menus()
+    settings = next(action for action in window.findChildren(gui.QAction)
+                    if action.menuRole() == gui.QAction.MenuRole.PreferencesRole)
+    assert settings.shortcut() == gui.QKeySequence("Ctrl+,")
+    window.advanced_btn.setChecked(False)
+    window.show()
+    window.activateWindow()
+    gui.QApplication.processEvents()
+    QTest.keySequence(window, settings.shortcut())
+    assert window.advanced_btn.isChecked()
+    QTest.keySequence(window, settings.shortcut())
+    assert window.advanced_btn.isChecked()
