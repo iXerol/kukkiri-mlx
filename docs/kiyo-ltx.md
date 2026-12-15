@@ -66,10 +66,11 @@ echo "$VIRTUAL_ENV/ltx-2-mlx/packages/ltx-core-mlx/src" > "$site_dir/ltx_core_ml
 kukkiri restore input.mp4 --model kiyo-ltx-v1.1 --ltx-strength 0.9
 ```
 
-The first run downloads the standard kiyo-ltx weights and an additional
-1.45 GB for the split convolutional VAE from
+On macOS, the first run and `download-weights` use the 1.45 GB split VAE from
 [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/ltx-2.5-mlx).
-Set `KUKKIRI_MLX_DIR` to reuse a local directory containing
+The combined PyTorch VAE is skipped. Both model versions reuse a complete
+`mlx/` cache in either sibling model folder. Existing files are preserved.
+Set `KUKKIRI_MLX_DIR` to use a read-only local directory containing
 `vae_encoder.safetensors` and `vae_decoder.safetensors`. Both versions use the same prompt and MLX VAE.
 The Mac app offers both under Advanced → Model. For kiyo-ltx-v1 the Transformer
 already includes the restoration LoRA, so MLX applies only the difference
@@ -85,6 +86,7 @@ kukkiri restore input.mp4 --model kiyo-ltx-v1 --gpu-memory 16
 kukkiri restore stereo.mp4 --model kiyo-ltx-v1 --vr sbs --vr-lens fisheye --gpu-memory 16
 ```
 
+In Advanced, choose VR video, GPU memory, RAM and GPU time.
 The CLI shares one Metal working-set target between MPS and MLX. By default
 it uses the device recommendation, reserving space in physical memory for
 the frame window and 6 GiB of overhead. Use `--gpu-memory` (GiB, minimum 8)

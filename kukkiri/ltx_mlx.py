@@ -13,10 +13,13 @@ def _pixels(crops: np.ndarray) -> np.ndarray:
         raise ValueError("Expected frames with positive dimensions divisible by 32")
     # LTX compresses every eight frames after the first.
     extra = (1 - n) % 8
+    pixels = np.empty((1, 3, n + extra, h, w), dtype=np.float32)
+    pixels[0, :, :n] = crops[..., ::-1].transpose(3, 0, 1, 2)
     if extra:
-        crops = np.concatenate((crops, np.repeat(crops[-1:], extra, axis=0)))
-    rgb = crops[..., ::-1].transpose(3, 0, 1, 2)[None]
-    return np.ascontiguousarray(rgb, dtype=np.float32) / 127.5 - 1.0
+        pixels[:, :, n:] = pixels[:, :, n - 1:n]
+    pixels /= 127.5
+    pixels -= 1.0
+    return pixels
 
 
 def _frames(pixels: np.ndarray, count: int) -> np.ndarray:
@@ -114,44 +117,6 @@ def problem():
     except (ImportError, OSError, RuntimeError) as exc:
         return f"MLX setup incomplete ({exc}). See docs/kiyo-ltx.md"
     return None
-
-
-def codec_dir(weights_dir):
-    import os
-
-    if path := os.getenv("KUKKIRI_MLX_DIR"):
-        folder = Path(path)
-        for name in ("vae_encoder.safetensors", "vae_decoder.safetensors"):
-            if not (folder / name).is_file():
-                raise FileNotFoundError(folder / name)
-        return folder
-
-    from kukkiri.constants import hf_hub
-    from kukkiri.weights import _fetch
-
-    folder = Path(weights_dir) / "mlx"
-    if Path(weights_dir).name == "ltx-v1.1" and not folder.exists():
-        previous = folder.parent.parent / "ltx-v1" / "mlx"
-        if all((previous / name).is_file() for name in ("vae_encoder.safetensors", "vae_decoder.safetensors")):
-            return previous
-    folder.mkdir(parents=True, exist_ok=True)
-    revision = "891eef810a598b93817afd2b592501a911290e21"
-    base = f"{hf_hub()}/mlx-community/ltx-2.5-mlx/resolve/{revision}"
-    files = {
-        "vae_encoder.safetensors": (637885335, "101970a6cdc83345fa591027d0e5106ae53a1b291220f76640b58c2177e407a5"),
-        "vae_decoder.safetensors": (814349515, "edcc3294126fc3ec9f11e83088cc39026b8efdce0fd17987f2c90661da2e0ddb"),
-    }
-    for name, (size, digest) in files.items():
-        dest = folder / name
-        if dest.is_file():
-            continue
-        part = folder / (name + ".part")
-        h, got = _fetch(f"{base}/{name}", part, size, print)
-        if got != size or h.hexdigest() != digest:
-            part.unlink(missing_ok=True)
-            raise ValueError(f"Invalid MLX download: {name}")
-        part.replace(dest)
-    return folder
 
 
 def _key(name):
@@ -287,13 +252,13 @@ class MlxRestorer:
 
     def __init__(self, weights_dir, *, version=None, strength=1.0, adapter=None):
         import mlx.core as mx
-        from kukkiri.weights import adapter_extra, lora_path, ltx_paths
+        from kukkiri.weights import adapter_extra, lora_path, ltx_paths, mlx_codec_dir
 
         transformer, _, prompt = ltx_paths(Path(weights_dir), version)
         extra = adapter_extra(version, strength)
         if extra and adapter is None:
             adapter = lora_path(weights_dir, version)
-        self.codec = MlxVideoCodec(codec_dir(weights_dir))
+        self.codec = MlxVideoCodec(mlx_codec_dir(Path(weights_dir)))
         self.context = mx.load(str(prompt))["video_encoding"].astype(mx.bfloat16)
         self.model, self.block_provider = _load_model(transformer, adapter, extra)
 

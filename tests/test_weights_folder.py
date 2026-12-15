@@ -17,6 +17,7 @@ def _ini(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _no_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("KUKKIRI_MLX_DIR", raising=False)
     monkeypatch.delenv("KUKKIRI_WEIGHTS", raising=False)
     monkeypatch.delenv("KUKKIRI_WEIGHTS_ROOT", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))

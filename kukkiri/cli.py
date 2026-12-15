@@ -831,7 +831,7 @@ def _check(args) -> int:
     import shutil
     import subprocess
 
-    from kukkiri.weights import RELEASES, SHARED, copied_bytes, default_dir, download_size, files, is_ltx, missing, pending_bytes, place, verify, version_of
+    from kukkiri.weights import MLX_VAE, copied_bytes, default_dir, download_size, files, is_ltx, missing, pending_bytes, place, verify, version_of
 
     def emit(item, status, detail, item_args=None, **kw):
         print(json.dumps({"item": item, "item_args": item_args or {}, "status": status, "detail": detail, "args": kw},
@@ -916,8 +916,13 @@ def _check(args) -> int:
         emit("Model files ({model})", "info", "found (downloaded by hand): checked and set up when you start restoring", {"model": shown})
     elif bad := verify(weights, version):
         local = files(version)[bad[0]][0]
-        emit("Model files ({model})", "fail", "damaged: delete {path} and restore again to download them anew",
-             {"model": shown}, path=str(place(weights, version, local).parent if local.startswith(f"{SHARED}/") else weights))
+        path = place(weights, version, local)
+        if bad[0] in MLX_VAE and os.getenv("KUKKIRI_MLX_DIR"):
+            emit("Model files ({model})", "fail", "{name}", {"model": shown},
+                 name=f"Check {path} or unset KUKKIRI_MLX_DIR to download the official weights.")
+        else:
+            emit("Model files ({model})", "fail", "damaged: delete {path} and restore again to download them anew",
+                 {"model": shown}, path=str(path))
     else:
         emit("Model files ({model})", "ok", "downloaded and verified", {"model": shown})
     ff = shutil.which(args.ffmpeg)

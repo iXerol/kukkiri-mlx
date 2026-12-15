@@ -8,7 +8,8 @@ from kukkiri import weights as w
 V, PACK = "ltx-v1.1", "shared/ltx-2.5-22b-distilled"
 
 
-def test_the_version_with_a_dot_is_offered_and_kiyo_ltx_v1_is_unchanged():
+def test_the_version_with_a_dot_is_offered_and_kiyo_ltx_v1_is_unchanged(monkeypatch):
+    monkeypatch.setattr(w.sys, "platform", "linux")
     assert w.MODELS == ["kiyo-v4", "kiyo-ltx-v1.1", "kiyo-ltx-v1", "kiyo-v3"]
     assert w.version_of("kiyo-ltx-v1.1") == V and w.is_ltx(V) and w.version_of(None) == "v4"
     assert list(w.files("ltx-v1")) == [f"kiyo-ltx-v1-{k}" for k in w.RELEASES["ltx-v1"][1]]
@@ -193,7 +194,8 @@ def test_one_folder_with_both_adapters(tmp_path, release):
 
 def test_missing_asks_for_the_shared_files_and_the_adapter(tmp_path, monkeypatch):
     root = tmp_path / "models"
-    for local, _, _ in w.RELEASES[V][1].values():
+    monkeypatch.delenv("KUKKIRI_MLX_DIR", raising=False)
+    for local, _, _ in w.files(V).values():
         p = w.place(root / V, V, local)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b"x")

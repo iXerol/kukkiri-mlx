@@ -72,3 +72,54 @@ def test_mps_watermark_includes_mlx(monkeypatch):
     limits.configure_apple(True, gib)
     watermark.assert_called_once_with(16 / 24)
     mlx.core.set_memory_limit.assert_called_once_with(12 * gib)
+
+
+@pytest.mark.parametrize("version", ["ltx-v1", "ltx-v1.1"])
+def test_mac_download_uses_only_split_vae(tmp_path, monkeypatch, version):
+    import hashlib
+
+    monkeypatch.setattr(weights.sys, "platform", "darwin")
+    monkeypatch.delenv("KUKKIRI_MLX_DIR", raising=False)
+    monkeypatch.setenv("HF_ENDPOINT", "https://example.invalid")
+    monkeypatch.setattr(weights, "NEEDS_ONNX", False)
+    dest = tmp_path / version
+    other = tmp_path / ("ltx-v1" if version == "ltx-v1.1" else "ltx-v1.1")
+    assert "kiyo-ltx-v1-vae.safetensors" not in weights.files(version)
+    assert set(weights.MLX_VAE) <= weights.files(version).keys()
+    digest = hashlib.sha256(b"abc")
+    for name, (local, _, _) in list(weights.MLX_VAE.items()):
+        monkeypatch.setitem(weights.MLX_VAE, name, (local, 3, digest.hexdigest()))
+    monkeypatch.setitem(weights.RELEASES, version, ("seg_medium", {}))
+    urls = []
+
+    def fetch(url, part, size, log):
+        urls.append(url)
+        part.write_bytes(b"abc")
+        return digest, 3
+
+    monkeypatch.setattr(weights, "_fetch", fetch)
+    monkeypatch.setattr(weights.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(OSError()))
+    assert weights.pending_bytes(version, dest) == 6
+    weights.download(dest, version=version)
+    assert urls == [f"https://example.invalid/mlx-community/ltx-2.5-mlx/resolve/{weights.MLX_REVISION}/{name}"
+                    for name in weights.MLX_VAE]
+    assert weights.verify(dest, version) == []
+    assert weights.mlx_codec_dir(other) == dest / "mlx"
+    assert weights.pending_bytes(version, dest) == 0
+    broken = dest / "mlx/vae_encoder.safetensors"
+    broken.write_bytes(b"bad")
+    assert weights.verify(dest, version) == [broken.name]
+    monkeypatch.setenv("KUKKIRI_MLX_DIR", str(broken.parent))
+    with pytest.raises(RuntimeError, match="KUKKIRI_MLX_DIR"):
+        weights.download(dest, version=version, repair=True)
+    assert broken.read_bytes() == b"bad"
+
+
+def test_mac_memory_uses_the_unified_pool(monkeypatch):
+    from types import SimpleNamespace
+    from kukkiri import health
+
+    monkeypatch.setattr(health.sys, "platform", "darwin")
+    monkeypatch.setitem(health.sys.modules, "psutil", SimpleNamespace(
+        virtual_memory=lambda: SimpleNamespace(available=9 << 30, total=24 << 30)))
+    assert health.ram_bytes() == (9 << 30, 24 << 30)

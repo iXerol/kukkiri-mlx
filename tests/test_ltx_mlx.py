@@ -47,7 +47,7 @@ class MlxRoutingTests(unittest.TestCase):
         from kukkiri import cli
 
         with patch.object(cli, "pick", return_value=cli.Device.MPS), patch("kukkiri.ltx_mlx.problem", return_value=None), \
-                patch("kukkiri.weights.download") as download:
+                patch("kukkiri.health.start_log_file"), patch("kukkiri.weights.download") as download:
             output = StringIO()
             with redirect_stderr(output), self.assertRaises(SystemExit) as error:
                 cli.main(["restore", "clip.mp4", "--model", "kiyo-ltx-v1.1", "--vr", "sbs", "--full-frame"])

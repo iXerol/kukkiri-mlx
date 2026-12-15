@@ -72,14 +72,43 @@ PUBLISHED = {
     },
 }
 SHARED = "shared"
+MLX_REVISION = "891eef810a598b93817afd2b592501a911290e21"
+MLX_VAE = {
+    "vae_encoder.safetensors": ("mlx/vae_encoder.safetensors", 637885335, "101970a6cdc83345fa591027d0e5106ae53a1b291220f76640b58c2177e407a5"),
+    "vae_decoder.safetensors": ("mlx/vae_decoder.safetensors", 814349515, "edcc3294126fc3ec9f11e83088cc39026b8efdce0fd17987f2c90661da2e0ddb"),
+}
+
+
+def mlx_codec_dir(dest: Path) -> Path:
+    if path := os.getenv("KUKKIRI_MLX_DIR"):
+        return Path(path)
+    folder = dest / "mlx"
+    if dest.name in ("ltx-v1", "ltx-v1.1") and not folder.exists():
+        other = "ltx-v1" if dest.name == "ltx-v1.1" else "ltx-v1.1"
+        previous = dest.parent / other / "mlx"
+        if all((previous / name).is_file() for name in MLX_VAE):
+            return previous
+    return folder
+
+
+def _runtime_files(version: str) -> dict:
+    table = RELEASES[version][1]
+    if sys.platform != "darwin" or not is_ltx(version):
+        return table
+    # MLX loads the split VAE directly. Keep the upstream manifest intact.
+    return {k: v for k, v in table.items() if k != "vae.safetensors"} | MLX_VAE
 
 
 def _published(version: str, name: str) -> str:
+    if name in MLX_VAE:
+        return name
     return PUBLISHED.get(version, {}).get(name) or f"{version}/kiyo-{version}-{name}"
 
 
 def place(dest: Path, version: str, local: str) -> Path:
     d = Path(dest)
+    if local.startswith("mlx/"):
+        return mlx_codec_dir(d) / Path(local).name
     return (d.parent if local.startswith(f"{SHARED}/") and d.name == version else d) / local
 
 
@@ -103,7 +132,7 @@ def pending_bytes(version: str = VERSION, dest: Path | None = None) -> int:
         found = [place(dest, version, local), *_by_hand(dest, version, name), *_donors(dest, version, name)]
         return any(p.is_file() and p.stat().st_size == size for p in found)
 
-    return sum(size for name, (local, size, _) in RELEASES[version][1].items()
+    return sum(size for name, (local, size, _) in _runtime_files(version).items()
                if dest is None or not there(name, local, size)
                if NEEDS_ONNX or not local.endswith(".onnx"))
 
@@ -112,7 +141,7 @@ def copied_bytes(version: str, dest: Path) -> int:
     def has(paths: list[Path], size: int) -> bool:
         return any(p.is_file() and p.stat().st_size == size for p in paths)
 
-    return sum(size for name, (local, size, _) in RELEASES[version][1].items()
+    return sum(size for name, (local, size, _) in _runtime_files(version).items()
                if not has([place(dest, version, local), *_by_hand(dest, version, name)], size)
                and has(_donors(dest, version, name), size)
                if NEEDS_ONNX or not local.endswith(".onnx"))
@@ -132,7 +161,7 @@ def detector_size(version: str = VERSION) -> str:
 
 
 def files(version: str = VERSION) -> dict:
-    return {Path(_published(version, k)).name: v for k, v in RELEASES[version][1].items()}
+    return {Path(_published(version, k)).name: v for k, v in _runtime_files(version).items()}
 
 
 def onnx_name(version: str = VERSION) -> str:
@@ -168,6 +197,8 @@ def _sha256(path: Path) -> str:
 
 def _by_hand(folder: Path, version: str, name: str) -> list[Path]:
     path = _published(version, name)
+    if name in MLX_VAE:
+        return [] if os.getenv("KUKKIRI_MLX_DIR") else [Path(folder) / name]
     return [Path(folder) / Path(path).name, Path(folder) / path]
 
 
@@ -225,7 +256,7 @@ def _no_onnx(det: Path, version: str, dest: Path) -> RuntimeError:
 
 def adopt(dest: Path, version: str = VERSION, log=print, roots=None) -> list[str]:
     dest, got = Path(dest), []
-    for name, (local, size, sha) in RELEASES[version][1].items():
+    for name, (local, size, sha) in _runtime_files(version).items():
         target = place(dest, version, local)
         det = target.parent.parent if local.endswith(".onnx") else target.parent
         if target.is_file() or (local.endswith(".onnx") and not NEEDS_ONNX):
@@ -315,10 +346,12 @@ def download(dest: Path, base_url: str | None = None, log=print, version: str = 
     table = files(version)
     root = base[: -len(version) - 1] if base.endswith(f"/{version}") else None
     remote = {Path(p).name: p for p in PUBLISHED.get(version, {}).values()} if root else {}
-    keys = dict(zip(table, RELEASES[version][1]))
+    keys = {Path(_published(version, k)).name: k for k in _runtime_files(version)}
     todo = verify(dest, version) if repair else [n for n, (local, _, _) in table.items()
                                                  if not place(dest, version, local).is_file()
                                                  and (NEEDS_ONNX or not local.endswith(".onnx"))]
+    if os.getenv("KUKKIRI_MLX_DIR") and not MLX_VAE.keys().isdisjoint(todo):
+        raise RuntimeError("Check the split VAE files in KUKKIRI_MLX_DIR or unset it to download them")
     if sys.platform == "win32" and not repair:
         for local in (table[n][0] for n in todo if table[n][0].endswith(".onnx")):
             det = dest / Path(local).parent.parent / "detector.safetensors"
@@ -342,10 +375,17 @@ def download(dest: Path, base_url: str | None = None, log=print, version: str = 
         part = target.with_name(f"{target.name}.part")
         part.parent.mkdir(parents=True, exist_ok=True)
         log(f"downloading {name} ({size / 1e6:.0f} MB)")
+        url = f"{root}/{remote[name]}" if name in remote else f"{base}/{name}"
+        if name in MLX_VAE and not base_url:
+            from kukkiri.constants import hf_hub
+
+            url = f"{hf_hub()}/mlx-community/ltx-2.5-mlx/resolve/{MLX_REVISION}/{name}"
         try:
-            h, got = _fetch(f"{root}/{remote[name]}" if name in remote else f"{base}/{name}", part, size, log)
+            h, got = _fetch(url, part, size, log)
         except RuntimeError as e:
-            left = todo[todo.index(name):]
+            if name in MLX_VAE:
+                raise RuntimeError(f"{e}. Download {url} to {target} and start again") from e
+            left = [n for n in todo[todo.index(name):] if n not in MLX_VAE]
             page = base.replace("/resolve/", "/tree/")
             if remote:
                 left = [_published(version, keys[n]) for n in left]
@@ -382,8 +422,10 @@ def missing(weights_dir: Path, version: str = VERSION) -> list[str]:
         out += [] if "detector" in out else ["detector"]
     if not ((d / "primary.pth").is_file() or (d / "restorer.safetensors").is_file()):
         out.append("restorer")
-    ltx = [*ltx_paths(d, version), *([lora_path(d, version)] if has_adapter(version) else [])]
-    if is_ltx(version) and not all(p.is_file() for p in ltx):
+    if is_ltx(version) and any(not place(d, version, local).is_file()
+                               for key, (local, _, _) in _runtime_files(version).items()
+                               if key in ("transformer.safetensors", "vae.safetensors", "prompt.safetensors", "lora.safetensors")
+                               or key in MLX_VAE):
         out.append("ltx")
     return out
 
