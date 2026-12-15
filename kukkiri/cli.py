@@ -9,6 +9,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
+from kukkiri.constants import FORK_ISSUES_URL
 from kukkiri.device import Device, env_problem, half_broken, pick, rocm, use_discrete_amd_gpu
 from kukkiri.errors import Explained, FFmpegError, NotEnoughDisk
 from kukkiri.tools import tool
@@ -758,7 +759,7 @@ def _parse_gpus(spec: str) -> list[int]:
 
 
 WINDOWS_CRASH = 3221225477
-_SEND_LOG = "If it keeps happening, please send the log (Save log in the app)."
+_SEND_LOG = f"If it keeps happening, report it at {FORK_ISSUES_URL} and attach the log (Save log in the app)."
 
 
 def _explain(e: BaseException) -> str | None:

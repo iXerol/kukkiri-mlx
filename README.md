@@ -180,9 +180,13 @@ How kukkiri works: [docs/how-it-works.md](docs/how-it-works.md).
 - **Windows, "ran out of system memory" with kiyo-ltx:** close other programs and let Windows manage the page file
   size.
 
-Questions and results: [Discussions](https://github.com/treehog2/kukkiri/discussions). Bugs:
-[Issues](https://github.com/treehog2/kukkiri/issues); please include the log (the app's **Save log**, or the run's log
-file). Every run keeps one in `%LOCALAPPDATA%\kukkiri\logs` (Windows) or `~/.cache/kukkiri/logs` (the last 30). It lists
+Report bugs and ask questions about this fork on [kukkiri-mlx Issues](https://github.com/iXerol/kukkiri-mlx/issues).
+The [kukkiri-mlx repository](https://github.com/iXerol/kukkiri-mlx) contains the fork's source and releases.
+The original kukkiri maintainers do not maintain this fork. See [upstream discussions](https://github.com/treehog2/kukkiri/discussions)
+and [upstream issues](https://github.com/treehog2/kukkiri/issues) for the original project.
+
+When reporting a bug, include the log from **Save log** in the app or from the CLI run.
+Every run keeps one in `%LOCALAPPDATA%\kukkiri\logs` (Windows) or `~/.cache/kukkiri/logs` (the last 30). It lists
 your GPU, RAM and versions. kukkiri replaces your user folder, video names and their folders in it, but please read
 the log before posting it and remove anything you would rather keep private.
 

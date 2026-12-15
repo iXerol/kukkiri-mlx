@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPainter, QPalette, QPen, QPixmap
 from kukkiri.cli import LTX_MIN_SIZE_PCT, LTX_MIN_VRAM_GB, VIDEO_EXTS, _seconds, collect_videos
-from kukkiri.constants import DISCORD_INVITES, HF_REPO, PUBLIC_REPO
+from kukkiri.constants import DISCORD_INVITES, FORK_ISSUES_URL, FORK_REPO_URL, HF_REPO, PUBLIC_REPO
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
 from kukkiri.mux import partial_path
 from kukkiri.split import BUSY_EXIT, job_dir
@@ -254,8 +254,10 @@ class SectionDialog(QDialog):
 
 
 def support_links() -> list[tuple[str, str]]:
-    links = [("GitHub", f"https://github.com/{PUBLIC_REPO}/issues"),
-             ("Hugging Face", f"https://huggingface.co/{HF_REPO}/discussions")]
+    links = [(tr("kukkiri-mlx project"), FORK_REPO_URL),
+             (tr("Report a fork issue"), FORK_ISSUES_URL),
+             (tr("Upstream kukkiri issues"), f"https://github.com/{PUBLIC_REPO}/issues"),
+             (tr("Upstream Hugging Face discussions"), f"https://huggingface.co/{HF_REPO}/discussions")]
     if len(DISCORD_INVITES) == 1:
         links.append((tr("Discord (unofficial)"), DISCORD_INVITES[0]))
     else:
@@ -270,6 +272,9 @@ class SupportDialog(QDialog):
         self.setWindowTitle(tr("Support"))
         self.setMinimumWidth(320)
         layout = QVBoxLayout(self)
+        note = QLabel(tr("The original kukkiri maintainers do not maintain this fork. For fork support, use kukkiri-mlx Issues."))
+        note.setWordWrap(True)
+        layout.addWidget(note)
         for name, url in support_links():
             link = QLabel(f'<a href="{url}">{name}</a>')
             link.setOpenExternalLinks(True)

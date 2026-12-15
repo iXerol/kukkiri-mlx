@@ -198,8 +198,9 @@ Compared with an NVIDIA GPU:
   kukkiri from a Command Prompt after `set HIP_VISIBLE_DEVICES=1` (the GPU's number).
 - kiyo-ltx on a 16 GB card works with 32 GB of RAM and the page file left to Windows (system managed).
 
-Other AMD GPUs are untested. Please report how it runs, with the log, on
-[GitHub](https://github.com/treehog2/kukkiri/issues).
+Other AMD GPUs are untested. For the upstream Windows installer, report how it runs with the log in
+[upstream kukkiri Issues](https://github.com/treehog2/kukkiri/issues). The upstream maintainers do not maintain
+this fork. Report problems with fork builds in [kukkiri-mlx Issues](https://github.com/iXerol/kukkiri-mlx/issues).
 
 ## Uninstall
 
@@ -233,6 +234,7 @@ wrong.
   memory back on long runs. To turn it off, run `setx PYTORCH_CUDA_ALLOC_CONF backend:native` in a Command Prompt and
   restart kukkiri (`setx PYTORCH_CUDA_ALLOC_CONF ""` undoes it).
 - Anything else: click **Save log** (above the Log panel) and include the log when you
-  [report an issue](https://github.com/treehog2/kukkiri/issues).
+  [report an upstream Windows installer issue](https://github.com/treehog2/kukkiri/issues).
+  For fork builds, use [kukkiri-mlx Issues](https://github.com/iXerol/kukkiri-mlx/issues).
   Every run also keeps a log file in `%LOCALAPPDATA%\kukkiri\logs`. kukkiri replaces your user folder, video names and
   their folders in it, but please read it first and remove anything you would rather keep private.

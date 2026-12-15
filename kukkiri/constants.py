@@ -1,5 +1,7 @@
 
 PUBLIC_REPO = "treehog2/kukkiri"
+FORK_REPO_URL = "https://github.com/iXerol/kukkiri-mlx"
+FORK_ISSUES_URL = f"{FORK_REPO_URL}/issues"
 
 HF_REPO = "treehog/kukkiri"
 

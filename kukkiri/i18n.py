@@ -224,6 +224,17 @@ _STRINGS = {
     "Save log": ("로그 저장", "保存日志", "儲存日誌"),
     "Log saved to {path}": ("로그를 {path}에 저장했습니다", "日志已保存到 {path}", "日誌已儲存到 {path}"),
     "Support": ("지원", "支持", "支援"),
+    "kukkiri-mlx project": ("kukkiri-mlx 프로젝트", "kukkiri-mlx 项目", "kukkiri-mlx 專案"),
+    "Report a fork issue": ("포크 문제 신고", "报告此分支的问题", "回報此 fork 的問題"),
+    "Upstream kukkiri issues": ("업스트림 kukkiri 이슈", "上游 kukkiri 问题", "上游 kukkiri 問題"),
+    "Upstream Hugging Face discussions": (
+        "업스트림 Hugging Face 토론", "上游 Hugging Face 讨论", "上游 Hugging Face 討論",
+    ),
+    "The original kukkiri maintainers do not maintain this fork. For fork support, use kukkiri-mlx Issues.": (
+        "원본 kukkiri 관리자는 이 포크를 관리하지 않습니다. 이 포크에 관한 문의는 kukkiri-mlx 이슈에 남겨 주세요.",
+        "原版 kukkiri 的维护者不负责此分支。有关此分支的问题，请到 kukkiri-mlx Issues 提交。",
+        "原版 kukkiri 的維護者不負責此 fork。如需支援，請到 kukkiri-mlx Issues 回報。",
+    ),
     "Discord (unofficial)": ("Discord (비공식)", "Discord（非官方）", "Discord（非官方）"),
     "Discord {n} (unofficial)": ("Discord {n} (비공식)", "Discord {n}（非官方）", "Discord {n}（非官方）"),
     "kukkiri {latest} is available (this is {installed}).": (
