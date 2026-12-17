@@ -123,3 +123,48 @@ def test_mac_memory_uses_the_unified_pool(monkeypatch):
     monkeypatch.setitem(health.sys.modules, "psutil", SimpleNamespace(
         virtual_memory=lambda: SimpleNamespace(available=9 << 30, total=24 << 30)))
     assert health.ram_bytes() == (9 << 30, 24 << 30)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires Metal")
+def test_detector_metal_resize_matches_torch():
+    assert detector._resize_shader() is not None
+    rng = np.random.default_rng(31)
+    frames = [rng.integers(256, size=(1080, 1920, 3), dtype=np.uint8),
+              torch.randint(256, (57, 93, 3), dtype=torch.uint8)[::2, 1::2]]
+    frames[0].flags.writeable = False
+    actual = detector._model_input(frames, "mps", 384)
+    expected = detector._resize_torch(frames, "mps", 384)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("backward", [False, True])
+def test_batched_motion_matches_frame_by_frame(backward):
+    from kukkiri.basicvsrpp_net import _propagation_grids, flow_warp
+    from torch.nn.functional import grid_sample
+
+    flows = torch.randn(2, 5, 2, 8, 12)
+    first, second, grids = _propagation_grids(flows, backward)
+    x = torch.randn(2, 4, 8, 12)
+    for pair in range(4):
+        i, j = (pair, pair + 1) if backward else (pair + 1, pair)
+        flow = flows[:, i].permute(0, 2, 3, 1)
+        composed = flows[:, i] + flow_warp(flows[:, j], flow)
+        torch.testing.assert_close(second[:, pair], composed)
+        torch.testing.assert_close(grid_sample(x, first[:, i], align_corners=True), flow_warp(x, flow))
+        torch.testing.assert_close(grid_sample(x, grids[:, pair], align_corners=True),
+                                   flow_warp(x, composed.permute(0, 2, 3, 1)))
+
+
+@torch.no_grad()
+def test_reconstruction_preserves_clip_order_and_partial_batch():
+    from kukkiri.basicvsrpp_net import BasicVSRPlusPlusNet
+
+    net = BasicVSRPlusPlusNet(mid_channels=8, num_blocks=1, is_low_res_input=False)
+    frames = torch.rand(2, 5, 3, 16, 24)
+    features = {key: torch.rand(2, 5, 8, 4, 6) for key in ("spatial", *net.backbone)}
+
+    def reconstruct(batch):
+        feats = {key: list(t.unbind(1)) for key, t in features.items()}
+        return net._reconstruct(frames, feats, batch)
+
+    torch.testing.assert_close(reconstruct(2), reconstruct(1))

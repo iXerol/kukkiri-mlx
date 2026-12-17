@@ -5,6 +5,7 @@ import os
 import logging
 from dataclasses import dataclass
 from enum import Enum
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -105,7 +106,54 @@ def _frame_tensor(f):
     return torch.from_numpy(f if f.flags.writeable else f.copy())
 
 
+@cache
+def _resize_shader():
+    """Fuse BGR conversion, normalization and bilinear resize without full-size float frames."""
+    import torch
+
+    try:
+        return torch.mps.compile_shader("""
+using namespace metal;
+kernel void resize_bgr(device float* out, device const uchar* src, constant int& h, constant int& w,
+                       constant int& size, uint i [[thread_position_in_grid]]) {
+    float2 scale = float2(w, h) / float(size);
+    float2 pos = max((float2(i % size, i / size) + 0.5f) * scale - 0.5f, 0.0f);
+    uint2 lo = min(uint2(pos), uint2(w - 1, h - 1));
+    uint2 hi = min(lo + 1, uint2(w - 1, h - 1));
+    float2 delta = pos - float2(lo);
+    for (int c = 0; c < 3; c++) {
+        float a = float(src[(lo.y * w + lo.x) * 3 + c]) / 255.0f;
+        float b = float(src[(lo.y * w + hi.x) * 3 + c]) / 255.0f;
+        float d = float(src[(hi.y * w + lo.x) * 3 + c]) / 255.0f;
+        float e = float(src[(hi.y * w + hi.x) * 3 + c]) / 255.0f;
+        out[(2 - c) * size * size + i] = mix(mix(a, b, delta.x), mix(d, e, delta.x), delta.y);
+    }
+}
+""")
+    except (AttributeError, RuntimeError, SyntaxError) as exc:
+        logger.warning("Metal resize unavailable, using PyTorch interpolation: %s", exc)
+        return None
+
+
 def _model_input(frames: list, dev, res: int):
+    import torch
+
+    if torch.device(dev).type == "mps" and all(
+        f.ndim == 3 and f.shape[-1] == 3 and min(f.shape[:2]) > 0 and f.dtype in (torch.uint8, np.uint8)
+        for f in frames
+    ):
+        shader = _resize_shader()
+        if shader is not None:
+            out = torch.empty((len(frames), 3, res, res), device=dev, dtype=torch.float32)
+            for f, dst in zip(frames, out):
+                h, w, _ = f.shape
+                src = _frame_tensor(f).to(dev, non_blocking=True).contiguous()
+                shader.resize_bgr(dst, src, h, w, res, threads=res * res)
+            return out
+    return _resize_torch(frames, dev, res)
+
+
+def _resize_torch(frames: list, dev, res: int):
     import torch
     import torch.nn.functional as F
 

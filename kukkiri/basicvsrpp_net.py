@@ -43,10 +43,15 @@ class ModulatedDeformConv2d(nn.Module):
 def flow_warp(x, flow, interpolation="bilinear", padding_mode="zeros", align_corners=True):
     if x.size()[-2:] != flow.size()[1:3]:
         raise ValueError(f"spatial sizes of input {x.size()[-2:]} and flow {flow.size()[1:3]} differ")
-    _, _, h, w = x.size()
+    grid = _flow_grid(flow, x.dtype).to(x)
+    return F.grid_sample(x, grid, mode=interpolation, padding_mode=padding_mode, align_corners=align_corners)
+
+
+def _flow_grid(flow, dtype):
+    _, h, w, _ = flow.shape
     grid_y, grid_x = torch.meshgrid(
-        torch.arange(0, h, device=flow.device, dtype=x.dtype),
-        torch.arange(0, w, device=flow.device, dtype=x.dtype),
+        torch.arange(0, h, device=flow.device, dtype=dtype),
+        torch.arange(0, w, device=flow.device, dtype=dtype),
         indexing="ij",
     )
     grid = torch.stack((grid_x, grid_y), 2)
@@ -54,8 +59,22 @@ def flow_warp(x, flow, interpolation="bilinear", padding_mode="zeros", align_cor
     grid_flow = grid + flow
     gx = 2.0 * grid_flow[:, :, :, 0] / max(w - 1, 1) - 1.0
     gy = 2.0 * grid_flow[:, :, :, 1] / max(h - 1, 1) - 1.0
-    grid_flow = torch.stack((gx, gy), dim=3).to(x)
-    return F.grid_sample(x, grid_flow, mode=interpolation, padding_mode=padding_mode, align_corners=align_corners)
+    return torch.stack((gx, gy), dim=3).to(dtype)
+
+
+def _propagation_grids(flows, backward):
+    """Batch adjacent and composed motion once for both passes in a direction."""
+    n, t, _, h, w = flows.shape
+
+    def grids(f):
+        flat = f.flatten(0, 1).permute(0, 2, 3, 1)
+        return _flow_grid(flat, flows.dtype).reshape(n, -1, h, w, 2)
+
+    first = grids(flows)
+    current, previous = (slice(None, -1), slice(1, None)) if backward else (slice(1, None), slice(None, -1))
+    warped = F.grid_sample(flows[:, previous].flatten(0, 1), first[:, current].flatten(0, 1), align_corners=True)
+    second = flows[:, current] + warped.reshape(n, t - 1, 2, h, w)
+    return first, second, grids(second)
 
 
 def _default_init_weights(module: nn.Module, scale: float = 1.0) -> None:
@@ -244,7 +263,7 @@ class BasicVSRPlusPlusNet(nn.Module):
         flows_forward = self.spynet(lqs_2, lqs_1).view(n, t - 1, 2, h, w)
         return flows_forward, flows_backward
 
-    def propagate(self, feats, flows, module_name):
+    def propagate(self, feats, flows, module_name, grids=None):
         n, t, _, h, w = flows.size()
         frame_idx = list(range(0, t + 1))
         flow_idx = list(range(-1, t))
@@ -258,15 +277,24 @@ class BasicVSRPlusPlusNet(nn.Module):
             feat_current = feats["spatial"][mapping_idx[idx]]
             if i > 0:
                 flow_n1 = flows[:, flow_idx[i]]
-                cond_n1 = flow_warp(feat_prop, flow_n1.permute(0, 2, 3, 1))
-                feat_n2 = torch.zeros_like(feat_prop)
-                flow_n2 = torch.zeros_like(flow_n1)
-                cond_n2 = torch.zeros_like(cond_n1)
-                if i > 1:
+                if grids is None:
+                    cond_n1 = flow_warp(feat_prop, flow_n1.permute(0, 2, 3, 1))
+                else:
+                    cond_n1 = F.grid_sample(feat_prop, grids[0][:, flow_idx[i]], align_corners=True)
+                if i == 1:
+                    feat_n2 = torch.zeros_like(feat_prop)
+                    flow_n2 = torch.zeros_like(flow_n1)
+                    cond_n2 = torch.zeros_like(cond_n1)
+                else:
                     feat_n2 = feats[module_name][-2]
-                    flow_n2 = flows[:, flow_idx[i - 1]]
-                    flow_n2 = flow_n1 + flow_warp(flow_n2, flow_n1.permute(0, 2, 3, 1))
-                    cond_n2 = flow_warp(feat_n2, flow_n2.permute(0, 2, 3, 1))
+                    if grids is None:
+                        flow_n2 = flows[:, flow_idx[i - 1]]
+                        flow_n2 = flow_n1 + flow_warp(flow_n2, flow_n1.permute(0, 2, 3, 1))
+                        cond_n2 = flow_warp(feat_n2, flow_n2.permute(0, 2, 3, 1))
+                    else:
+                        pair = min(flow_idx[i], flow_idx[i - 1])
+                        flow_n2 = grids[1][:, pair]
+                        cond_n2 = F.grid_sample(feat_n2, grids[2][:, pair], align_corners=True)
                 cond = torch.cat([cond_n1, feat_current, cond_n2], dim=1)
                 feat_prop = torch.cat([feat_prop, feat_n2], dim=1)
                 feat_prop = self.deform_align[module_name](feat_prop, cond, flow_n1, flow_n2)
@@ -278,20 +306,38 @@ class BasicVSRPlusPlusNet(nn.Module):
         return feats
 
     def upsample(self, lqs, feats):
+        batch = 1
+        if lqs.device.type == "mps" and lqs.size(1) >= 16:
+            # Bound each high-resolution 64-channel feature map to 64 MiB.
+            n, _, _, h, w = lqs.shape
+            scale = 4 if self.is_low_res_input else 1
+            frame_bytes = n * h * w * scale**2 * 64 * lqs.element_size()
+            batch = max(1, min(8, (64 << 20) // frame_bytes))
+        return self._reconstruct(lqs, feats, batch)
+
+    def _reconstruct(self, lqs, feats, batch):
+        n, t = lqs.shape[:2]
         outputs = []
-        mapping_idx = list(range(0, len(feats["spatial"])))
-        mapping_idx += mapping_idx[::-1]
-        for i in range(0, lqs.size(1)):
-            hr = [feats[k].pop(0) for k in feats if k != "spatial"]
-            hr.insert(0, feats["spatial"][mapping_idx[i]])
+        for i in range(0, t, batch):
+            count = min(batch, t - i)
+            hr = []
+            for key, frames in feats.items():
+                start = i if key == "spatial" else 0
+                if count == 1:
+                    hr.append(frames[start])
+                else:
+                    hr.append(torch.stack(frames[start:start + count], dim=1).flatten(0, 1))
+                if key != "spatial":
+                    del frames[:count]
             hr = self.reconstruction(torch.cat(hr, dim=1))
             hr = self.lrelu(self.upsample1(hr))
             hr = self.lrelu(self.upsample2(hr))
             hr = self.lrelu(self.conv_hr(hr))
             hr = self.conv_last(hr)
-            hr = hr + (self.img_upsample(lqs[:, i]) if self.is_low_res_input else lqs[:, i])
-            outputs.append(hr)
-        return torch.stack(outputs, dim=1)
+            source = lqs[:, i:i + count].flatten(0, 1)
+            hr = hr + (self.img_upsample(source) if self.is_low_res_input else source)
+            outputs.append(hr.unflatten(0, (n, count)))
+        return torch.cat(outputs, dim=1)
 
     def forward(self, lqs):
         n, t, c, h, w = lqs.size()
@@ -307,9 +353,14 @@ class BasicVSRPlusPlusNet(nn.Module):
         feats = {"spatial": [feats_[:, i] for i in range(0, t)]}
         assert lqs_downsample.size(3) >= 64 and lqs_downsample.size(4) >= 64, "flow input must be >= 64px"
         flows_forward, flows_backward = self.compute_flow(lqs_downsample)
+        grids = {}
         for iter_ in [1, 2]:
             for direction in ["backward", "forward"]:
                 module = f"{direction}_{iter_}"
                 feats[module] = []
-                feats = self.propagate(feats, flows_backward if direction == "backward" else flows_forward, module)
+                flows = flows_backward if direction == "backward" else flows_forward
+                if lqs.device.type == "mps" and t >= 3 and direction not in grids:
+                    grids[direction] = _propagation_grids(flows, direction == "backward")
+                feats = self.propagate(feats, flows, module, grids.get(direction))
+        del grids
         return self.upsample(lqs, feats)
