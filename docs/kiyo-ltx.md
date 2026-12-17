@@ -1,17 +1,18 @@
 # kiyo-ltx
 
 The kiyo-ltx models restore with Lightricks' [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) video diffusion model,
-fine-tuned to restore mosaics, for clearer detail on larger mosaics; small ones still go to kiyo. `kiyo-ltx-v1.1`
-is recommended; the previous `kiyo-ltx-v1` is still available.
+fine-tuned to restore mosaics, for clearer detail on larger mosaics; small ones still go to kiyo. `kiyo-ltx-v1.2`
+is recommended: it invents hands and fingers much less often. The earlier `kiyo-ltx-v1.1` and `kiyo-ltx-v1` are still
+available.
 
 ```
-kukkiri restore input.mp4 --model kiyo-ltx-v1.1
+kukkiri restore input.mp4 --model kiyo-ltx-v1.2
 ```
 
 ## What it needs
 
 - A GPU with at least **8 GB** of memory. Below 32 GB it keeps part of the model in system memory and streams it to
-  the GPU as needed: the same result, but slower (about 1.5x on a 24 GB card, 1.75x on 16 GB, in our tests). Below
+  the GPU as needed: the same result, but slower (about 1.5x on a 24 GB card, 1.75x on 16 GB). Below
   15 GB (20 GB for video above 1080p) it also runs in three passes (find the mosaics, restore the large ones with LTX, then the small ones and the
   video), so the models are never on the GPU together; it needs about 8 GB free, so close other GPU programs on an
   8 GB card. It stops with a message on less than 7.5 GB.
@@ -19,7 +20,7 @@ kukkiri restore input.mp4 --model kiyo-ltx-v1.1
   runs in the three passes too, which worked with 16 GB of RAM but left nothing free: close other programs first; it
   may still run out.
 - Cards older than the RTX 30 series (RTX 20, GTX 16) work too, but slowly: they lack bf16 support, so kiyo-ltx
-  computes some steps in smaller pieces (about 90 s per 3 s of video on a T4 in our tests).
+  computes some steps in smaller pieces (about 90 s per 3 s of video on a T4).
 - About a 17 GB download on first use; later kiyo-ltx updates are much smaller.
 - A few minutes on the first run on a machine, to build its GPU kernels (cached in the weights folder afterwards).
 
@@ -63,18 +64,18 @@ gh repo clone xocialize/ltx-2-mlx "$VIRTUAL_ENV/ltx-2-mlx" -- --branch ltx-2.5
 git -C "$VIRTUAL_ENV/ltx-2-mlx" checkout c952c8f
 site_dir=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
 echo "$VIRTUAL_ENV/ltx-2-mlx/packages/ltx-core-mlx/src" > "$site_dir/ltx_core_mlx.pth"
-kukkiri restore input.mp4 --model kiyo-ltx-v1.1 --ltx-strength 0.9
+kukkiri restore input.mp4 --model kiyo-ltx-v1.2 --ltx-strength 0.9
 ```
 
 On macOS, the first run and `download-weights` use the 1.45 GB split VAE from
 [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/ltx-2.5-mlx).
-The combined PyTorch VAE is skipped. Both model versions reuse a complete
-`mlx/` cache in either sibling model folder. Existing files are preserved.
+The combined PyTorch VAE is skipped. All three versions reuse a complete
+`mlx/` cache in any sibling model folder. Existing files are preserved.
 Set `KUKKIRI_MLX_DIR` to use a read-only local directory containing
-`vae_encoder.safetensors` and `vae_decoder.safetensors`. Both versions use the same prompt and MLX VAE.
-The Mac app offers both under Advanced → Model. For kiyo-ltx-v1 the Transformer
+`vae_encoder.safetensors` and `vae_decoder.safetensors`. All three versions use the same prompt and MLX VAE.
+The Mac app offers all three under Advanced → Model. For kiyo-ltx-v1 the Transformer
 already includes the restoration LoRA, so MLX applies only the difference
-from strength 1.0. For kiyo-ltx-v1.1 MLX applies its separate LoRA to
+from strength 1.0. For kiyo-ltx-v1.1 and v1.2, MLX applies the version-specific LoRA to
 the shared LTX-2.5 distilled Transformer at the requested strength. The signed INT8 weights are repacked
 in memory for MLX affine projections. Numerical parity with CUDA is unverified.
 

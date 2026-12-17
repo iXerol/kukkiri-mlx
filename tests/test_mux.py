@@ -1,6 +1,7 @@
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -334,3 +335,119 @@ def test_mac_mux_worker_can_report_large_errors_before_reading_input(tmp_path, m
         assert len(str(worker.error)) < 2100
     finally:
         worker.close(stopping=True)
+
+
+@pytest.mark.parametrize("fps", ["25", "30000/1001"])
+def test_each_fragment_of_a_restore_in_the_app_starts_on_a_keyframe(tmp_path, fps, monkeypatch):
+    from fractions import Fraction
+
+    from kukkiri.mux import fragment_idr_period, partial_path
+    from kukkiri.watch import FragmentIndex
+
+    rate = float(Fraction(fps))
+    monkeypatch.delenv("KUKKIRI_WATCHABLE", raising=False)
+    assert fragment_idr_period(rate) is None
+    monkeypatch.setenv("KUKKIRI_WATCHABLE", "1")
+    src, raw = tmp_path / "src.mp4", tmp_path / "v.h264"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", f"testsrc2=size=320x240:rate={fps}:duration=12",
+                    "-f", "lavfi", "-i", "sine=duration=12", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(src), "-an", "-c:v", "libx264", "-bf", "0", "-g",
+                    str(fragment_idr_period(rate)), "-sc_threshold", "0", "-f", "h264", str(raw)], check=True)
+    m = LiveMuxer(src, tmp_path / "o.mp4", rate, 12.0)
+    part = tmp_path / "part.mp4"
+    m.stdin.write(raw.read_bytes())
+    m.growing.close()
+    shutil.copy(partial_path(tmp_path / "o.mp4"), part)
+    m.close()
+    index = FragmentIndex(part)
+    index.update()
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pos,flags", "-of",
+                          "csv=p=0", str(part)], capture_output=True, text=True, check=True).stdout
+    packets = sorted((int(pos), "K" in flags) for pos, flags in (line.split(",")[:2] for line in out.split()))
+    starts = [off for off, _len, _t, complete in index.frags if complete]
+    assert len(starts) >= 5
+    for off, end in zip(starts, starts[1:] + [part.stat().st_size]):
+        first = next(key for pos, key in packets if off <= pos < end)
+        assert first, f"the fragment at {off} starts between keyframes"
+
+
+@pytest.mark.parametrize("ext", ["mp4", "mkv"])
+def test_the_restored_video_says_what_it_was_restored_with_and_is_otherwise_the_same(tmp_path, ext):
+    import json
+
+    from kukkiri.mux import output_comment
+
+    src, raw = tmp_path / "src.mp4", tmp_path / "v.h264"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=3",
+                    "-f", "lavfi", "-i", "sine=duration=3", "-pix_fmt", "yuv420p", "-c:a", "aac", "-metadata", "title=the source's",
+                    "-metadata", "comment=the source's", str(src)], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(src), "-an", "-c:v", "libx264", "-bf", "0",
+                    "-f", "h264", str(raw)], check=True)
+    text = output_comment({"kukkiri": "1.2.3", "model": "kiyo-ltx-v1.1", "ltx_strength": 1.0, "sensitivity": "normal",
+                           "ltx_min_size": 0.09})
+    assert text == "restored with kukkiri 1.2.3, kiyo-ltx-v1.1, strength 1, sensitivity normal, min area 9%"
+    assert output_comment({"kukkiri": "1.2.3", "model": "kiyo-v4", "sensitivity": "high"}) == "restored with kukkiri 1.2.3, kiyo-v4, sensitivity high"
+
+    def made(name, **kw):
+        out = tmp_path / f"{name}.{ext}"
+        m = LiveMuxer(src, out, 25.0, 3.0, **kw)
+        m.stdin.write(raw.read_bytes())
+        m.close()
+        tags = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags", "-of", "json", str(out)],
+                                         capture_output=True, text=True, check=True).stdout)["format"].get("tags", {})
+        streams = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(out), "-map", "0", "-c", "copy", "-f",
+                                  "streamhash", "-"], capture_output=True, text=True, check=True).stdout
+        return {k.lower(): v for k, v in tags.items()}, streams, out.stat().st_size
+
+    plain, tagged = made("plain"), made("tagged", comment=text)
+    assert tagged[0]["comment"] == text and "comment" not in plain[0] and "title" not in tagged[0]
+    assert tagged[1] == plain[1] and 0 < tagged[2] - plain[2] < 400
+
+
+@pytest.mark.parametrize("cut", [0.1, 0.5])
+def test_a_stopped_live_set_that_will_be_resumed_is_left_open(tmp_path, cut):
+    src, raw, live = tmp_path / "src.mp4", tmp_path / "v.h264", tmp_path / "live"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=20",
+                    "-f", "lavfi", "-i", "sine=duration=20", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(src), "-an", "-c:v", "libx264", "-bf", "0", "-g",
+                    "100", "-keyint_min", "100", "-sc_threshold", "0", "-f", "h264", str(raw)], check=True)
+    data = raw.read_bytes()
+
+    def run(share: float, stop: bool) -> dict:
+        m = LiveMuxer(src, tmp_path / "o.mp4", 25.0, 20.0, live_dir=live)
+        m.stdin.write(data[: int(share * len(data))])
+        m.kill(resumable=True) if stop else m.close()
+        return {p.name: p.read_bytes() for p in live.glob("seg_*.m4s")}
+
+    stopped = run(cut, stop=True)
+    playlist = (live / "index.m3u8").read_text() if (live / "index.m3u8").exists() else ""
+    assert "#EXT-X-ENDLIST" not in playlist and playlist.count("seg_") == len(stopped) == (0 if cut < 0.2 else 2)
+    assert not list(live.glob("*.tmp"))
+    whole = run(1.0, stop=False)
+    assert len(whole) == 5 and all(whole[name] == seg for name, seg in stopped.items())
+
+
+@pytest.mark.parametrize("held", [2, 1000])
+def test_a_stopped_live_set_is_left_open_while_a_player_reads_its_playlist(tmp_path, monkeypatch, held):
+    from kukkiri import mux
+
+    playlist, tries, replace = tmp_path / "index.m3u8", [], Path.replace
+    playlist.write_text("#EXTM3U\nseg_00000.m4s\n")
+    for name in ("seg_00000.m4s", "seg_00001.m4s"):
+        (tmp_path / name).write_text("x")
+
+    def busy(self, target):
+        tries.append(target)
+        if len(tries) <= held:
+            raise PermissionError(13, "in use")
+        return replace(self, target)
+
+    class Container:
+        def close(self):
+            playlist.write_text("#EXTM3U\nseg_00000.m4s\nseg_00001.m4s\n#EXT-X-ENDLIST\n")
+
+    monkeypatch.setattr(Path, "replace", busy)
+    monkeypatch.setattr(mux.time, "sleep", lambda s: None)
+    mux._close_unfinished(Container(), tmp_path)
+    assert playlist.read_text() == "#EXTM3U\nseg_00000.m4s\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["index.m3u8", "seg_00000.m4s"]

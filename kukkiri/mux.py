@@ -8,11 +8,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from fractions import Fraction
 from pathlib import Path
 
 SEGMENT_S = 4
-HLS_TIME = SEGMENT_S - 0.1
+HLS_TIME = 0.5
+FRAGMENT_S = 2
 logger = logging.getLogger(__name__)
 
 
@@ -22,6 +24,27 @@ def exact_frame_times(fps: float) -> tuple[str, list[str]]:
     if sys.platform == "darwin":
         setts += f":duration={r.denominator}/({r.numerator}*TB)"
     return f"{r.numerator}/{r.denominator}", ["-bsf:v", setts]
+
+
+def fragment_idr_period(fps: float) -> int | None:
+    return max(1, round(FRAGMENT_S * fps)) if os.environ.get("KUKKIRI_WATCHABLE") == "1" else None
+
+
+def settings_text(meta: dict) -> str:
+    parts = [str(meta.get("model") or "kukkiri")]
+    if meta.get("detector"):
+        parts[0] += ", own detector" if meta["detector"] == "own" else f", detector {meta['detector']}"
+    if meta.get("ltx_strength") is not None:
+        parts.append(f"strength {meta['ltx_strength']:g}")
+    if meta.get("sensitivity"):
+        parts.append(f"sensitivity {meta['sensitivity']}")
+    if meta.get("ltx_min_size") is not None:
+        parts.append(f"min area {100 * meta['ltx_min_size']:g}%")
+    return ", ".join(parts)
+
+
+def output_comment(meta: dict) -> str:
+    return f"restored with kukkiri {meta.get('kukkiri') or '?'}, {settings_text(meta)}"
 
 
 def partial_path(dst: Path) -> Path:
@@ -64,6 +87,30 @@ def clear_live(live_dir: Path) -> None:
             _unlink(path)
 
 
+def _close_unfinished(container, live_dir: Path) -> None:
+    playlist = live_dir / "index.m3u8"
+    before = playlist.read_text() if playlist.exists() else ""
+    container.close()
+    if before:
+        tmp = playlist.with_name("index.m3u8.tmp")
+        tmp.write_text(before)
+        for _ in range(20):
+            try:
+                tmp.replace(playlist)
+                break
+            except PermissionError:
+                time.sleep(0.1)
+        else:
+            playlist.write_text(before)
+            _unlink(tmp)
+    else:
+        _unlink(playlist)
+    listed = set(before.splitlines())
+    for seg in live_dir.glob("seg_*.m4s"):
+        if seg.name not in listed:
+            _unlink(seg)
+
+
 def _copy(pkt):
     import av
 
@@ -78,7 +125,8 @@ class _PacketMuxer:
         self.live_dir, self.sar = live_dir, sar
         self.frames = 0
         self.error: BaseException | None = None
-        self._stopping = False
+        self._stopping = self._resumable = False
+        self.control = None
 
     def _run(self, src: Path, out_path: Path, fps: float, duration_s: float, codec: str) -> None:
         try:
@@ -88,7 +136,7 @@ class _PacketMuxer:
             tb = 1 / r
             vin = av.open(self._read, format=codec, options={"framerate": f"{r.numerator}/{r.denominator}"})
             out = av.open(str(out_path), "w", format="mp4",
-                          options={"movflags": "delay_moov+default_base_moof", "frag_duration": "2000000"})
+                          options={"movflags": "delay_moov+default_base_moof+frag_keyframe", "frag_duration": str(FRAGMENT_S * 1000000)})
             ain = av.open(str(src))
 
             def streams(o) -> tuple:
@@ -163,11 +211,17 @@ class _PacketMuxer:
                 mux(pkt)
                 self.frames += 1
                 audio_until(float(self.frames * tb))
+            if self.control is not None:
+                # The parent sends the final playlist policy before closing stdin.
+                self._resumable = self._stopping = os.read(self.control, 1) == b"R"
             if not self._stopping:
                 audio_until(duration_s)
             if live:
                 try:
-                    live[0][0].close()
+                    if self._resumable:
+                        _close_unfinished(live[0][0], self.live_dir)
+                    else:
+                        live[0][0].close()
                 except Exception as e:
                     live_stopped(e)
             out.close()
@@ -192,15 +246,19 @@ class GrowingMp4:
             # The encoder may still be writing stdin when PyAV emits warnings.
             # A stderr pipe drained only on close can deadlock both processes.
             self._stderr = tempfile.TemporaryFile()
+            control, self._control = os.pipe()
             try:
                 self._proc = subprocess.Popen(
                     [sys.executable, "-m", "kukkiri.mux", str(src), str(out), str(fps), str(duration_s), codec,
-                     str(live_dir) if live_dir else "", sar_num, sar_den],
+                     str(live_dir) if live_dir else "", sar_num, sar_den, str(control)], pass_fds=(control,),
                     stdin=subprocess.PIPE, stderr=self._stderr,
                 )
             except BaseException:
+                os.close(self._control)
                 self._stderr.close()
                 raise
+            finally:
+                os.close(control)
             self.stdin = self._proc.stdin
             return
         rfd, wfd = os.pipe()
@@ -209,11 +267,18 @@ class GrowingMp4:
         self._thread = threading.Thread(target=self._worker._run, args=(Path(src), Path(out), fps, duration_s, codec), daemon=True)
         self._thread.start()
 
-    def close(self, stopping: bool = False) -> None:
+    def close(self, stopping: bool = False, resumable: bool = False) -> None:
         if self._proc is not None:
             if self._stderr.closed:
                 return
-            if stopping and self._proc.poll() is None:
+            try:
+                if resumable:
+                    os.write(self._control, b"R")
+            except BrokenPipeError:
+                pass
+            finally:
+                os.close(self._control)
+            if stopping and not resumable and self._proc.poll() is None:
                 self._proc.terminate()
             self._proc.communicate()
             with self._stderr as err:
@@ -224,7 +289,7 @@ class GrowingMp4:
             elif details.strip() and not stopping:
                 logger.warning("%s", details.rstrip())
             return
-        self._worker._stopping = stopping
+        self._worker._stopping, self._worker._resumable = stopping, resumable
         try:
             self.stdin.close()
         except OSError:
@@ -254,6 +319,7 @@ class LiveMuxer:
         rotation: float = 0,
         codec: str = "h264",
         subtitles: Path | None = None,
+        comment: str | None = None,
     ):
         self.src, self.dst, self.live_dir = Path(src), Path(dst), Path(live_dir) if live_dir else None
         self.subtitles = Path(subtitles) if subtitles else None
@@ -270,6 +336,8 @@ class LiveMuxer:
         self.final = ["-bsf:v", f"{codec}_metadata=sample_aspect_ratio={sar[0]}/{sar[1]}", "-aspect", aspect] if sar else []
         if codec == "hevc":
             self.final += ["-tag:v", "hvc1"]
+        if comment:
+            self.final += ["-metadata", f"comment={comment}"]
         live = self.live_dir
         if live:
             try:
@@ -391,15 +459,16 @@ class LiveMuxer:
     def failure(self) -> str | None:
         return f"mux failed: {self.growing.error!r}" if self.growing.error else None
 
-    def kill(self) -> None:
-        self.growing.close(stopping=True)
+    def kill(self, resumable: bool = False) -> None:
+        self.growing.close(stopping=True, resumable=resumable)
         _unlink(self.video_only)
 
 
 if __name__ == "__main__":
-    src, dst, fps, duration, codec, live_dir, sar_num, sar_den = sys.argv[1:]
+    src, dst, fps, duration, codec, live_dir, sar_num, sar_den, control = sys.argv[1:]
     sar = (int(sar_num), int(sar_den)) if sar_num else None
     worker = _PacketMuxer(sys.stdin.buffer, Path(live_dir) if live_dir else None, sar)
+    worker.control = int(control)
     worker._run(Path(src), Path(dst), float(fps), float(duration), codec)
     if worker.error:
         raise worker.error

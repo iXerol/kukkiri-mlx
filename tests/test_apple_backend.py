@@ -74,7 +74,7 @@ def test_mps_watermark_includes_mlx(monkeypatch):
     mlx.core.set_memory_limit.assert_called_once_with(12 * gib)
 
 
-@pytest.mark.parametrize("version", ["ltx-v1", "ltx-v1.1"])
+@pytest.mark.parametrize("version", ["ltx-v1", "ltx-v1.1", "ltx-v1.2"])
 def test_mac_download_uses_only_split_vae(tmp_path, monkeypatch, version):
     import hashlib
 

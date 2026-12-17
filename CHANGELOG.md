@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.19.1
+
+### Fixes
+
+- kiyo-ltx no longer runs out of GPU memory on videos above 1080p on GPUs with 12 to 20 GB ([#58](https://github.com/treehog2/kukkiri/issues/58))
+
+## 0.19.0
+
+### New
+
+- New model kiyo-ltx-v1.2: more stable restorations. With kiyo-ltx-v1.1 already downloaded, it is a download of about 1.3 GB.
+- New detector (detector v2): incremental improvement on finding more mosaics; used by every model, a one-time download of about 206 MB. `--detector v1` keeps the previous one
+- Restored videos record in their `comment` tag which kukkiri version, model and settings made them
+- `--live` now works with videos of 15 minutes or more restored in parts, and with `--gpus`: an interrupted restore resumes, and its live stream with it
+
+### Fixes
+
+- kiyo-ltx on GPUs with 12 to 20 GB keeps part of the model on the card instead of copying all of it for every clip: faster, most of all where copies to the GPU are slow
+
+## 0.18.1
+
+### New
+
+- `kukkiri apply --info <patch>` shows what a patch was made with and the original it fits, without applying it
+- Watch in the app has a menu: **Open with…** any player, and **Show in folder**
+
+### Fixes
+
+- kiyo-ltx on Windows PCs with 32 GB of RAM or less no longer runs out of memory on long videos ([#44](https://github.com/treehog2/kukkiri/issues/44), thanks to @zwk1556538514-sketch for the analysis and fix)
+- Watch with VLC on Windows no longer stops early or shows a smeared picture
+- Videos whose file gives a broken frame rate stay in sync with their sound ([#42](https://github.com/treehog2/kukkiri/issues/42))
+
 ## 0.18.0
 
 ### New

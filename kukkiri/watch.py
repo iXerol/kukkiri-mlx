@@ -136,8 +136,14 @@ class FragmentIndex:
         if text is None:
             return False
         tmp = playlist.with_name(playlist.name + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(playlist)
+        data = text.encode("utf-8")
+        tmp.write_bytes(data)
+        try:
+            tmp.replace(playlist)
+        except PermissionError:
+            with open(playlist, "r+b", buffering=0) as f:
+                f.write(data)
+                f.truncate(len(data))
         return True
 
 

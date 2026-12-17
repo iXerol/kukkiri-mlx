@@ -65,6 +65,31 @@ def test_playlist_entries_survive_awkward_file_names(tmp_path):
     assert "%EB%B3%B5%EC%9B%90" in out.read_bytes().decode("utf-8")
 
 
+def test_a_playlist_a_player_holds_open_is_written_over_in_place(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from kukkiri.watch import FragmentIndex
+
+    index = FragmentIndex(tmp_path / "x.mp4.part")
+    index.init_end, index.track = 100, (1, 1000)
+    index.frags = [[100, 50, 0, 1], [150, 50, 2000, 1], [200, 50, 4000, 1]]
+    index.update = lambda: None
+    out = tmp_path / "p.m3u8"
+    assert index.write(out)
+    first, inode = out.read_text(), out.stat().st_ino
+
+    def denied(self, target):
+        raise PermissionError(13, "Access is denied", str(target))
+
+    monkeypatch.setattr(Path, "replace", denied)
+    index.frags.append([250, 50, 6000, 1])
+    assert index.write(out)
+    assert out.stat().st_ino == inode and out.read_text() == index.playlist() != first
+    assert out.read_text().startswith(first)
+    index.frags = index.frags[:3]
+    assert index.write(out) and out.read_text() == first
+
+
 def test_a_rewritten_restore_with_other_first_bytes_is_read_again(tmp_path):
     from kukkiri.watch import FragmentIndex
 

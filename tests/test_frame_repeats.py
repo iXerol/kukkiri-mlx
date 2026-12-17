@@ -179,6 +179,44 @@ def test_a_timeline_is_halved_down_to_30_and_no_further(tmp_path):
         assert repeats is not None and abs(sum(repeats) - 60 * want) <= 3
 
 
+def _clock_rate(path: Path, select: str, seconds: int) -> dict:
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size=64x64:rate=30:duration={seconds}",
+         "-vf", f"select='{select}',settb=1/90000,setpts='PTS+random(0)*0.015/TB'", "-fps_mode", "passthrough",
+         "-enc_time_base", "1:90000", "-c:v", "libx264", "-video_track_timescale", "90000", str(path)],
+        check=True,
+    )
+    info = probe(path)
+    assert info["fps"] == 90000.0
+    return info
+
+
+def test_an_uneven_rate_under_a_header_that_declares_the_clock_is_placed_by_its_timestamps(tmp_path):
+    from kukkiri.remaster import RemasterConfig, stream_rate
+
+    path = tmp_path / "clock_uneven.mp4"
+    info = _clock_rate(path, "lt(t\\,30)+not(mod(n\\,3))*gt(mod(n\\,30)\\,2)", 120)
+    times = video_io._packet_times(path)
+    after_30 = sum(t < 30.0 for t in times)
+    for ltx in (True, False):
+        assert stream_rate(info, RemasterConfig(ltx=ltx), path.name, path) == (30.0, 1)
+    repeats = frame_repeats(path, 30.0, info["nb_frames"], info["duration"])
+    assert repeats is not None and len(repeats) == info["nb_frames"] and abs(sum(repeats) - 120 * 30) <= 3
+    assert sum(r == 0 for r in repeats[:after_30]) <= 0.02 * after_30
+    for i in (after_30, len(times) - 1):
+        assert abs(sum(repeats[:i]) / 30 - times[i]) < 1.01 / 30
+
+
+def test_a_steady_rate_under_a_header_that_declares_the_clock_keeps_its_own_rate(tmp_path):
+    from kukkiri.remaster import RemasterConfig, stream_rate
+
+    path = tmp_path / "clock_steady.mp4"
+    info = _clock_rate(path, "1", 40)
+    for ltx in (True, False):
+        assert stream_rate(info, RemasterConfig(ltx=ltx), path.name, path) == (30.0, 1)
+    assert frame_repeats(path, 30.0, info["nb_frames"], info["duration"]) is None
+
+
 def test_a_constant_rate_is_left_as_it_is(tmp_path):
     from kukkiri.remaster import RemasterConfig, stream_rate
 

@@ -50,29 +50,35 @@ class MlxRoutingTests(unittest.TestCase):
                 patch("kukkiri.health.start_log_file"), patch("kukkiri.weights.download") as download:
             output = StringIO()
             with redirect_stderr(output), self.assertRaises(SystemExit) as error:
-                cli.main(["restore", "clip.mp4", "--model", "kiyo-ltx-v1.1", "--vr", "sbs", "--full-frame"])
+                cli.main(["restore", "clip.mp4", "--model", "kiyo-ltx-v1.2", "--vr", "sbs", "--full-frame"])
             self.assertEqual(error.exception.code, 1)
             self.assertIn("full-frame", output.getvalue())
             download.assert_not_called()
 
     def test_apple_loaders(self):
-        from unittest.mock import patch
+        import tempfile
 
+        with tempfile.TemporaryDirectory() as tmp:
+            self._check_loaders(Path(tmp))
+
+    def _check_loaders(self, folder):
+        from unittest.mock import patch
         from kukkiri import remaster
 
-        cfg = remaster.RemasterConfig(ltx=True, version="ltx-v1.1", ltx_strength=0.9)
+        (folder / "detector.pth").touch()
+        cfg = remaster.RemasterConfig(ltx=True, version="ltx-v1.2", ltx_strength=0.9)
         with patch.object(remaster.device, "pick", return_value=remaster.Device.MPS), \
                 patch("kukkiri.ltx_mlx.MlxRestorer") as model, \
                 patch("kukkiri.detector.CensorDetector"), patch("kukkiri.restorer.VideoRestorer"), \
                 patch("kukkiri.weights.detector_checkpoint"), patch("kukkiri.weights.restorer_weights"), \
                 patch.object(remaster, "_ltx_staged", side_effect=AssertionError):
-            self.assertIs(remaster._load_full_frame(Path("."), cfg), model.return_value)
-            _, restorer = remaster._build_models(Path("."), cfg, 0.2, 1)
+            self.assertIs(remaster._load_full_frame(folder, cfg), model.return_value)
+            _, restorer = remaster._build_models(folder, cfg, 0.2, 1)
             self.assertIs(restorer.ltx, model.return_value)
             self.assertEqual(restorer.ltx_min_size, cfg.ltx_min_size)
             self.assertEqual(model.call_count, 2)
             for call in model.call_args_list:
-                self.assertEqual(call.kwargs["version"], "ltx-v1.1")
+                self.assertEqual(call.kwargs["version"], "ltx-v1.2")
                 self.assertEqual(call.kwargs["strength"], 0.9)
                 self.assertIn("adapter", call.kwargs)
 
@@ -120,7 +126,7 @@ class MlxInferenceTests(unittest.TestCase):
 
                 from kukkiri.weights import lora_path, ltx_paths
 
-                version = "ltx-v1.1"
+                version = "ltx-v1.2"
                 dest = Path(folder) / version
                 dest.mkdir()
                 transformer, _, prompt = ltx_paths(dest, version)

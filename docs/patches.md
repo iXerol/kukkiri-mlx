@@ -22,6 +22,19 @@ kukkiri apply movie.mp4 movie.kukkiri-<model>.patch.mkv
 This writes `movie.kukkiri-<model>.mp4` next to the patch (`-o` to name it; `.mkv` also works). It runs on the
 CPU and re-encodes the video, so it takes about as long as converting the video would.
 
+### What a patch was made with
+
+```
+kukkiri apply --info movie.kukkiri-<model>.patch.mkv
+```
+
+shows the model and settings it was made with and the original it fits (size, frames, length), without applying it.
+Without kukkiri, ffprobe shows the same in the patch's `KUKKIRI_PATCH` tag:
+
+```
+ffprobe -v error -show_entries format_tags=KUKKIRI_PATCH -of default=nw=1 movie.kukkiri-<model>.patch.mkv
+```
+
 ### Without kukkiri
 
 For a video at a steady frame rate of 30 fps or less, plain ffmpeg can apply a patch too:

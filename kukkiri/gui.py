@@ -167,6 +167,11 @@ QToolButton#whenDone {{ background: {card}; border: 1px solid {rule}; border-rad
 QToolButton#whenDone:hover {{ border-color: {muted}; }}
 QToolButton#whenDone[armed="true"] {{ border-color: {accent}; color: {accent}; font-weight: 600; }}
 QToolButton#whenDone::menu-indicator {{ image: none; width: 0; }}
+QToolButton#watch {{ background: {card}; border: 1px solid {rule}; border-radius: 8px; padding: 6px 16px; padding-right: 30px; font-weight: 600; }}
+QToolButton#watch:hover {{ border-color: {muted}; }}
+QToolButton#watch:pressed {{ background: {code}; }}
+QToolButton#watch:disabled {{ color: {muted}; }}
+QToolButton#watch::menu-button {{ border: none; border-left: 1px solid {rule}; width: 18px; }}
 QCheckBox {{ spacing: 6px; }}
 QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {muted}; border-radius: 3px; background: {card}; }}
 QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
@@ -435,7 +440,7 @@ def _output_name(job: Job, model: str) -> str:
     return f"{job.src.stem}.kukkiri-{model}.{tag}.mp4"
 
 
-APP_DEFAULT_MODEL = "kiyo-ltx-v1.1"
+APP_DEFAULT_MODEL = "kiyo-ltx-v1.2"
 
 
 ALL_GPUS = -1
@@ -490,6 +495,78 @@ def find_player() -> list[str] | None:
         return ["open", "-a", "VLC"] if Path("/Applications/VLC.app").exists() else None
     player = shutil.which("vlc")
     return [player] if player else None
+
+
+def open_with_command(path: Path, platform: str = sys.platform) -> list[str] | None:
+    if platform == "win32":
+        return None
+    if platform == "darwin":
+        return ["osascript", "-e", "on run argv", "-e",
+                'do shell script "open -a " & quoted form of POSIX path of (choose application as alias)'
+                ' & " " & quoted form of item 1 of argv', "-e", "end run", str(path)]
+    return ["xdg-open", str(path)]
+
+
+def show_in_folder_command(path: Path, platform: str = sys.platform) -> list[str] | None:
+    if platform == "win32":
+        return None
+    if platform == "darwin":
+        return ["open", "-R", str(path)]
+    return ["xdg-open", str(Path(path).parent)]
+
+
+def _show_in_folder(path: Path) -> None:
+    import subprocess
+
+    cmd = show_in_folder_command(path)
+    if cmd is not None:
+        subprocess.Popen(cmd)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    shell32 = ctypes.windll.shell32
+    shell32.ILCreateFromPathW.argtypes, shell32.ILCreateFromPathW.restype = [wintypes.LPCWSTR], ctypes.c_void_p
+    shell32.SHOpenFolderAndSelectItems.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
+    shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+    shell32.ILFree.argtypes = [ctypes.c_void_p]
+    item = shell32.ILCreateFromPathW(str(path))
+    if not item:
+        os.startfile(str(Path(path).parent))
+        return
+    try:
+        shell32.SHOpenFolderAndSelectItems(item, 0, None, 0)
+    finally:
+        shell32.ILFree(item)
+
+
+def _open_with(path: Path, window: int = 0) -> None:
+    import subprocess
+
+    cmd = open_with_command(path)
+    if cmd is not None:
+        subprocess.Popen(cmd)
+        return
+    import ctypes
+    import threading
+    from ctypes import wintypes
+
+    class OPENASINFO(ctypes.Structure):
+        _fields_ = [("pcszFile", wintypes.LPCWSTR), ("pcszClass", wintypes.LPCWSTR), ("oaifInFlags", ctypes.c_int)]
+
+    shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
+    shell32.SHOpenWithDialog.argtypes = [wintypes.HWND, ctypes.POINTER(OPENASINFO)]
+    shell32.SHOpenWithDialog.restype = ctypes.c_long
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+
+    def dialog() -> None:
+        ole32.CoInitializeEx(None, 0x2)
+        try:
+            shell32.SHOpenWithDialog(window, ctypes.byref(OPENASINFO(str(path), None, 0x04 | 0x20)))
+        finally:
+            ole32.CoUninitialize()
+
+    threading.Thread(target=dialog, daemon=True).start()
 
 
 def _remove_partial(output: Path | None) -> None:
@@ -783,9 +860,21 @@ class MainWindow(QMainWindow):
         self.pause_btn.setCheckable(True)
         self.pause_btn.toggled.connect(self._pause)
         self.pause_btn.setEnabled(False)
-        self.watch_btn = QPushButton()
+        self.watch_btn = QToolButton()
+        self.watch_btn.setObjectName("watch")
+        self.watch_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.watch_btn.clicked.connect(lambda: self._watch(self.current))
         self.watch_btn.setEnabled(False)
+        menu = QMenu(self.watch_btn)
+        for key, how in (("Open with…", "open"), ("Show in folder", "folder")):
+            act = menu.addAction(tr(key))
+            act.triggered.connect(lambda _on, h=how: self._watch(self.current, h))
+            self._t(act.setText, key)
+        open_with = menu.actions()[0]
+        open_with.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation))
+        self._t(open_with.setToolTip, "VLC keeps playing as the restore goes on. Other players may stop at the end of what's written so far and need reopening.")
+        menu.setToolTipsVisible(True)
+        self.watch_btn.setMenu(menu)
         buttons = QHBoxLayout()
         for b in (self.add_btn, self.folder_btn, self.remove_btn, self.up_btn, self.down_btn, self.advanced_btn):
             buttons.addWidget(b)
@@ -823,7 +912,7 @@ class MainWindow(QMainWindow):
                             (lambda t: self.pause_btn.setText(tr("Resume") if self.pause_btn.isChecked() else t), "Pause"),
                             (self.pause_btn.setToolTip, "Pause the restore to use the PC for something else. Resume carries on where it stopped."),
                             (self.watch_btn.setText, "Watch"),
-                            (self.watch_btn.setToolTip, "Play the video being restored while it is restored, in VLC"),
+                            (self.watch_btn.setToolTip, "Play the video being restored while it is restored"),
                             (log_label.setText, "Log"), (self.outdir.setPlaceholderText, "next to each input"),
                             (self.save_log_btn.setText, "Save log"),
                             (self.support_btn.setText, "Support"),
@@ -1748,6 +1837,7 @@ class MainWindow(QMainWindow):
         self.proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONWARNINGS", "ignore")
+        env.insert("KUKKIRI_WATCHABLE", "1")
         env.insert("KUKKIRI_KEEP_PART", "1")
         self.proc.setProcessEnvironment(env)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -1902,7 +1992,7 @@ class MainWindow(QMainWindow):
 
     def _update_watch(self) -> None:
         self.watch_btn.setEnabled(self._watchable(self.current) is not None)
-        tip = tr("Play the video being restored while it is restored, in VLC")
+        tip = tr("Play the video being restored while it is restored")
         gpu = self._gpu()
         gbs = [gb for i, _, gb in self.gpus if gpu in (i, ALL_GPUS)]
         limit = self.gpu_memory.currentData()
@@ -1925,8 +2015,11 @@ class MainWindow(QMainWindow):
         playlist = playlist_path(part)
         files = [part, playlist, playlist.with_name(playlist.name + ".tmp")]
         if done and id(job) in self._watched and index is not None and index.part == part and part.exists():
-            index.write(playlist, finished=True)
             self._leftovers += files
+            try:
+                index.write(playlist, finished=True)
+            except OSError:
+                pass
             return
         self._leftovers += files
         self._clean_leftovers()
@@ -1940,18 +2033,26 @@ class MainWindow(QMainWindow):
                 keep.append(p)
         self._leftovers = keep
 
-    def _watch(self, row: int | None) -> None:
-        part = self._watchable(row)
-        if part is None:
+    def _watch(self, row: int | None, how: str = "") -> None:
+        playlist = self._watchable(row)
+        if playlist is None:
+            return
+        part = partial_path(self.jobs[row].output)
+        if how == "folder":
+            try:
+                _show_in_folder(part)
+            except OSError as e:
+                self.log.appendPlainText(str(e))
             return
         self._watched.add(id(self.jobs[row]))
         player = find_player()
-        if player is None:
-            QMessageBox.information(self, "kukkiri", tr(
-                "To watch a video while it is restored, install VLC (videolan.org): kukkiri opens it there and it keeps "
-                "playing as the restore goes on. The finished video plays in any player."))
+        if how == "" and player is not None:
+            QProcess.startDetached(player[0], player[1:] + [str(playlist)])
             return
-        QProcess.startDetached(player[0], player[1:] + [str(part)])
+        try:
+            _open_with(part, int(self.winId()))
+        except OSError as e:
+            self.log.appendPlainText(str(e))
 
     def closeEvent(self, e):
         if self.proc is not None:

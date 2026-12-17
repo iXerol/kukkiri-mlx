@@ -133,6 +133,18 @@ def _cadence_fps(video: Path) -> float | None:
     return rate if off <= max(0.1, 2 / rate) else None
 
 
+def _dense_fps(video: Path) -> float | None:
+    try:
+        pts = np.unique(_packet_times(video))
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None
+    if len(pts) <= 10:
+        return None
+    rate = float(np.percentile(10 / (pts[10:] - pts[:-10]), 90))
+    near = min(STANDARD_FPS, key=lambda r: abs(r - rate))
+    return near if abs(near - rate) <= 0.03 * rate else next((r for r in STANDARD_FPS if r > rate), STANDARD_FPS[-1])
+
+
 def plausible_fps(declared: float, n_frames: int, duration: float, video: Path | None = None) -> float:
     if not (declared and n_frames and duration):
         return declared

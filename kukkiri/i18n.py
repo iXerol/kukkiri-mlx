@@ -280,17 +280,17 @@ _STRINGS = {
         "在顯示記憶體少於 15 GB（高於 1080p 的影片為 20 GB）的 GPU 上，kiyo-ltx 分多次修復，並在最後一次寫入影片：觀看按鈕會在接近結束時才可用。",
     ),
     "Watch": ("보기", "观看", "觀看"),
-    "Play the video being restored while it is restored, in VLC": (
-        "복원 중인 동영상을 복원하는 동안 VLC에서 재생합니다",
-        "在修复过程中用 VLC 播放正在修复的视频",
-        "在修復過程中用 VLC 播放正在修復的影片",
+    "Play the video being restored while it is restored": (
+        "복원 중인 동영상을 복원하는 동안 재생합니다",
+        "在修复过程中播放正在修复的视频",
+        "在修復過程中播放正在修復的影片",
     ),
-    "To watch a video while it is restored, install VLC (videolan.org): kukkiri opens it there and it keeps playing as "
-    "the restore goes on. The finished video plays in any player.": (
-        "복원 중에 동영상을 보려면 VLC(videolan.org)를 설치하세요. kukkiri가 VLC에서 열고, 복원이 진행되는 동안 계속 "
-        "재생됩니다. 완성된 동영상은 어떤 플레이어에서나 재생됩니다.",
-        "要在修复过程中观看视频，请安装 VLC（videolan.org）：kukkiri 会用它打开，并随修复进度持续播放。修复完成的视频可用任何播放器播放。",
-        "要在修復過程中觀看影片，請安裝 VLC（videolan.org）：kukkiri 會用它開啟，並隨修復進度持續播放。修復完成的影片可用任何播放器播放。",
+    "Open with…": ("연결 프로그램…", "打开方式…", "開啟方式…"),
+    "Show in folder": ("폴더에서 보기", "在文件夹中显示", "在資料夾中顯示"),
+    "VLC keeps playing as the restore goes on. Other players may stop at the end of what's written so far and need reopening.": (
+        "VLC는 복원이 진행되는 동안 계속 재생됩니다. 다른 플레이어는 지금까지 기록된 부분의 끝에서 멈출 수 있어 다시 열어야 합니다.",
+        "VLC 会随修复进度持续播放。其他播放器可能会在已写入内容的末尾停止，需要重新打开。",
+        "VLC 會隨修復進度持續播放。其他播放器可能會在已寫入內容的結尾停止，需要重新開啟。",
     ),
     "Done": ("완료", "完成", "完成"),
     "Skipped: {reason}": ("건너뜀: {reason}", "已跳过：{reason}", "已略過：{reason}"),

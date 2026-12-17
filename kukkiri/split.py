@@ -144,13 +144,14 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
     from dataclasses import asdict
 
     from kukkiri import __version__
+    from kukkiri.remaster import made_with
 
     import json
 
     st = Path(src).stat()
     ident = {"source": str(Path(src).resolve()), "size": st.st_size, "mtime": int(st.st_mtime), "config": asdict(cfg),
              "threshold": threshold, "weights": str(Path(weights_dir).resolve()), "section": section,
-             "kukkiri": __version__}
+             "kukkiri": __version__, "detector": made_with(cfg, weights_dir)["detector"]}
     return json.loads(json.dumps(ident))
 
 
@@ -286,7 +287,7 @@ class _Truncated(Exception):
 
 def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minutes: float = 10.0,
                    threshold: float | None = None, ffmpeg: str = "ffmpeg", progress=None, original=None,
-                   section=None, restart: bool = False, subtitles=None, **_):
+                   section=None, restart: bool = False, subtitles=None, live_dir=None, **_):
     import shutil
 
     job = job_dir(dst)
@@ -310,12 +311,12 @@ def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minut
             _clear(job)
         try:
             r = _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
-                            section, repaired=None, subtitles=subtitles)
+                            section, repaired=None, subtitles=subtitles, live_dir=live_dir)
         except _Truncated as t:
             print("a part ended early (a damaged source): restoring again from a repaired copy", file=sys.stderr,
                   flush=True)
             r = _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
-                            section, repaired=t.expected, subtitles=subtitles)
+                            section, repaired=t.expected, subtitles=subtitles, live_dir=live_dir)
         shutil.rmtree(job, ignore_errors=True)
         return r
     except BaseException:
@@ -327,7 +328,7 @@ def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minut
 
 
 def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpeg, progress, original, section,
-                repaired: int | None, subtitles=None):
+                repaired: int | None, subtitles=None, live_dir=None):
     import json
     import shutil
     import subprocess
@@ -335,8 +336,8 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     import time
 
     from kukkiri.device import nvidia
-    from kukkiri.mux import LiveMuxer
-    from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, remaster, stream_rate
+    from kukkiri.mux import LiveMuxer, output_comment
+    from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, made_with, remaster, stream_rate
     from kukkiri.video_io import frame_repeats, probe
     from kukkiri.video_io_gpu import gpu_readable_source, repair_source
 
@@ -352,6 +353,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     src, dst, weights_dir = Path(src), Path(dst), Path(weights_dir)
     given = Path(original) if original else src
     job = job_dir(dst)
+    comment = output_comment(made_with(cfg, weights_dir))
     ident = _identity(given, cfg, threshold, weights_dir, section)
     meta_path = job / "job.json"
     try:
@@ -388,7 +390,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     if not n_src:
         _clear(job)
         return remaster(src, dst, weights_dir, config=cfg, threshold=threshold, ffmpeg=ffmpeg, progress=progress,
-                        subtitles=subtitles, **({"original": original} if original else {}))
+                        subtitles=subtitles, live_dir=live_dir, **({"original": original} if original else {}))
     height, width = int(info.get("height") or 0), int(info.get("width") or 0)
     scale_to = None if cfg.vr else _output_size(height, width, cfg.max_pixels)
     if meta is None:
@@ -554,7 +556,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                     if mux is None and held and r:
                         mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, ffmpeg=ffmpeg, sar=info.get("sar"),
                                         size=(r["width"], r["height"]), rotation=info.get("rotation", 0),
-                                        codec=cfg.codec, subtitles=subtitles)
+                                        codec=cfg.codec, subtitles=subtitles, comment=comment, live_dir=live_dir)
                         mux_size = (r["width"], r["height"])
                         for d in held:
                             mux.stdin.write(d)
@@ -570,7 +572,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                             if size:
                                 mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, ffmpeg=ffmpeg,
                                                 sar=info.get("sar"), size=size, rotation=info.get("rotation", 0),
-                                                codec=cfg.codec, subtitles=subtitles)
+                                                codec=cfg.codec, subtitles=subtitles, comment=comment, live_dir=live_dir)
                                 mux_size = size
                                 for d in held:
                                     mux.stdin.write(d)
@@ -611,7 +613,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             if t.is_alive():
                 t.join()
         if mux is not None:
-            mux.kill()
+            mux.kill(resumable=True)
         raise
     if progress:
         progress(ProgressEvent(99.0, "remux", total_out, total_out, 5.0))

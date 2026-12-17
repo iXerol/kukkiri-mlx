@@ -1,3 +1,5 @@
+import pytest
+
 from kukkiri.remaster import RemasterConfig
 from kukkiri.split import _assign, _identity, job_dir
 
@@ -219,3 +221,81 @@ def test_parts_of_a_source_restored_1_frame_in_2_add_up_to_the_whole():
     full = [_part_out(repeats, a, b, len(range(a, b, stride)), stride) for a, b in bounds]
     assert sum(full) == sum(repeats)
     assert _part_out(repeats, 6, 14, 2, stride) == sum(repeats[3:5])
+
+
+def test_a_resumed_job_writes_the_same_live_set_again(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import shutil
+    import subprocess
+
+    import kukkiri.device as device
+    import kukkiri.split as split
+    import kukkiri.video_io_gpu as video_io_gpu
+    from kukkiri.mux import LiveMuxer
+
+    monkeypatch.setattr(device, "nvidia", lambda: True)
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+    monkeypatch.setattr(video_io_gpu, "gpu_readable_source", lambda src, *a, **k: src)
+    ff = ["ffmpeg", "-y", "-loglevel", "error", "-nostdin"]
+    src, dst, cfg = tmp_path / "src.mp4", tmp_path / "o.mp4", RemasterConfig()
+    subprocess.run([*ff, "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=26", "-f", "lavfi", "-i",
+                    "sine=duration=26", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
+    bounds, finished = [[0, 260], [260, 650]], tmp_path / "finished"
+    finished.mkdir()
+    for i, (a, b) in enumerate(bounds):
+        part = split.part_path(finished, i, "h264")
+        subprocess.run([*ff, "-i", str(src), "-vf", f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS", "-an",
+                        "-c:v", "libx264", "-bf", "0", "-g", str(LiveMuxer.idr_period(25.0)), "-keyint_min", "100",
+                        "-sc_threshold", "0", "-f", "h264", str(part)], check=True)
+        (finished / f"part{i:03d}.json").write_text(json.dumps({
+            "output_bytes": part.stat().st_size, "frames": b - a, "width": 320, "height": 240, "frames_touched": 0,
+            "n_tracks": 0, "n_clips": 0, "source_bitrate": 0, "tracks": []}))
+    (finished / "job.json").write_text(json.dumps({
+        "identity": _identity(src, cfg, None, tmp_path), "readable": str(src), "parts": bounds, "repaired": False}))
+
+    def run() -> dict:
+        shutil.copytree(finished, job_dir(dst))
+        split.remaster_split(src, dst, tmp_path, config=cfg, gpus=[None], live_dir=tmp_path / "live")
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (tmp_path / "live").iterdir() if p.is_file()}
+
+    first = run()
+    assert run() == first and "init.mp4" in first
+    playlist = (tmp_path / "live" / "index.m3u8").read_text()
+    lengths = [float(line[8:-1]) for line in playlist.splitlines() if line.startswith("#EXTINF:")]
+    assert playlist.rstrip().endswith("#EXT-X-ENDLIST") and len(lengths) == len(first) - 2
+    assert [round(n, 1) for n in lengths] == [4, 4, 2.4, 4, 4, 4, 3.6]
+    assert "#EXT-X-TARGETDURATION:4\n" in playlist
+
+
+@pytest.mark.parametrize("resume, kept", [("v2", True), ("v1", False)])
+def test_a_job_resumed_with_another_detector_starts_over(tmp_path, monkeypatch, resume, kept):
+    import json
+
+    import kukkiri.device as device
+    import kukkiri.split as split
+    import kukkiri.video_io_gpu as video_io_gpu
+    from kukkiri import weights
+
+    class Decided(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Decided
+
+    monkeypatch.setattr(device, "nvidia", lambda: True)
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+    monkeypatch.setattr(video_io_gpu, "gpu_readable_source", stop)
+    src, dst, cfg = tmp_path / "src.mp4", tmp_path / "o.mp4", RemasterConfig(version="v4")
+    src.write_bytes(b"x" * 10)
+    weights.select_detector("v2")
+    job = job_dir(dst)
+    job.mkdir()
+    part = split.part_path(job, 0, "h264")
+    part.write_bytes(b"restored with v2")
+    (job / "job.json").write_text(json.dumps({"identity": _identity(src, cfg, None, tmp_path), "parts": [[0, 5], [5, 10]],
+                                              "readable": str(job / "gone.mp4"), "repaired": False}))
+    weights.select_detector(resume)
+    with pytest.raises(Decided):
+        split.remaster_split(src, dst, tmp_path, config=cfg, gpus=[None])
+    assert part.exists() == kept

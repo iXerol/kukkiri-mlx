@@ -215,7 +215,7 @@ APPLY_QP = 16
 
 def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtitles: Path | None = None,
           progress=None) -> int:
-    from kukkiri.mux import LiveMuxer
+    from kukkiri.mux import LiveMuxer, output_comment
     from kukkiri.video_io import frame_rate_mode, probe
     from kukkiri.video_io_sw import encoder_args
 
@@ -230,7 +230,7 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
              "The patch cannot be applied to it")
     dst.parent.mkdir(parents=True, exist_ok=True)
     mux = LiveMuxer(original, dst, fps, n_out / fps, ffmpeg=ffmpeg, sar=info.get("sar"), size=(w, h),
-                    rotation=info.get("rotation", 0), subtitles=subtitles)
+                    rotation=info.get("rotation", 0), subtitles=subtitles, comment=output_comment(meta))
     r = Fraction(fps).limit_denominator(1001)
     stamp = f"settb={r.denominator}/{r.numerator},setpts=N"
     graph = (f"[0:v]{stamp}[o];[1:v:0]{stamp}[c];[1:v:1]scale={w}:{h}:flags=bilinear,format=gray,{stamp}[m];"

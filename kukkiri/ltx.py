@@ -209,7 +209,7 @@ class _Prefetch:
     def __init__(self, parked: list, device: torch.device) -> None:
         self.parked, self.device = parked, device
         self.stream = torch.cuda.Stream(device)
-        self.slots = None
+        self.slots, self.host = None, None
         self.copied: list = [None] * self.SLOTS
         self.used: list = [None] * self.SLOTS
         self.staged: dict[int, int] = {}
@@ -219,12 +219,39 @@ class _Prefetch:
         layout = [(cpu.shape, cpu.dtype) for _, cpu in parked[0]]
         return all([(cpu.shape, cpu.dtype) for _, cpu in p] == layout for p in parked)
 
+    @classmethod
+    def buffered(cls, parked: list, device: torch.device) -> _Prefetch | None:
+        from kukkiri import health
+
+        need = cls.SLOTS * sum(cpu.nbytes for _, cpu in parked[0])
+        if health.pinned["refused"] or health.pinned["bytes"] + need > _pin_budget() or not cls.fits(parked):
+            return None
+        try:
+            host = [[torch.empty(cpu.shape, dtype=cpu.dtype).pin_memory() for _, cpu in parked[0]] for _ in range(cls.SLOTS)]
+        except RuntimeError:
+            try:
+                torch.zeros(1, device=device).add_(1)
+            except RuntimeError:
+                pass
+            return None
+        health.pinned["bytes"] += need
+        ahead = cls(parked, device)
+        ahead.host = host
+        return ahead
+
     def _fetch(self, i: int) -> None:
         s = i % self.SLOTS
         if self.used[s] is not None:
             self.stream.wait_event(self.used[s])
+        src = [cpu for _, cpu in self.parked[i]]
+        if self.host is not None:
+            if self.copied[s] is not None:
+                self.copied[s].synchronize()
+            for buf, cpu in zip(self.host[s], src):
+                buf.copy_(cpu)
+            src = self.host[s]
         with torch.cuda.stream(self.stream):
-            for gpu, (_, cpu) in zip(self.slots[s], self.parked[i]):
+            for gpu, cpu in zip(self.slots[s], src):
                 gpu.copy_(cpu, non_blocking=True)
         self.copied[s] = torch.cuda.Event()
         self.copied[s].record(self.stream)
@@ -273,7 +300,7 @@ def _stream_blocks(blocks: torch.nn.ModuleList, keep: int, device: torch.device)
     ahead = None
     if os.environ.get("KUKKIRI_LTX_PREFETCH", "1") != "0" and device.type == "cuda" and streamed:
         if not all(cpu.is_pinned() for _, p in streamed for _, cpu in p):
-            pass
+            ahead = _Prefetch.buffered([p for _, p in streamed], device)
         elif _Prefetch.fits([p for _, p in streamed]):
             ahead = _Prefetch([p for _, p in streamed], device)
         else:

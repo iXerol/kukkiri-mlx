@@ -73,10 +73,10 @@ will restore. A row can be changed until it starts.
 
 **Advanced…** shows more settings, which kukkiri remembers:
 
-- **Model:** which kiyo model restores. The app starts on `kiyo-ltx-v1.1` (the clearest detail; about 17 GB, downloaded
+- **Model:** which kiyo model restores. The app starts on `kiyo-ltx-v1.2` (the clearest detail; about 17 GB, downloaded
   the first time it is used) on an NVIDIA GPU with 8 GB or more, and on `kiyo-v4` otherwise or when VR video is turned
-  on. `kiyo-v4` is much faster and runs on any supported GPU; the previous `kiyo-ltx-v1` and an older one (`kiyo-v3`)
-  are still available.
+  on. `kiyo-v4` is much faster and runs on any supported GPU; the earlier `kiyo-ltx-v1.1` and `kiyo-ltx-v1` and an
+  older one (`kiyo-v3`) are still available.
 - **Weights folder:** where the models are kept, by default the `models` folder inside the install folder. Pick
   another folder to keep them elsewhere: each model gets its own subfolder in it (shown under the field). A folder
   that already has model files in it, from an older version or downloaded by hand, is used as it is for every model.
@@ -141,7 +141,7 @@ watermark in the top right corner and have no sound, ready to share. The restore
 ## Stop, and files that fail
 
 **Watch** plays the video being restored while it is restored: it opens in VLC and keeps playing as the restore goes
-on (double-clicking the row does the same). Without VLC installed, kukkiri says where to get it. With kiyo-ltx on a
+on (double-clicking the row does the same). The arrow next to it opens the video in another player (**Open with…**) or shows the file; without VLC installed, Watch asks which player to open it in. VLC keeps playing as the restore goes on; other players may stop at the end of what is written so far and need reopening. With kiyo-ltx on a
 GPU with less than 15 GB of memory (20 GB for videos above 1080p), the video is restored in three passes and only written in the last one, so Watch
 turns on near the end of each video there.
 
@@ -226,7 +226,7 @@ wrong.
 - **The models do not download (no access to huggingface.co):** set a mirror before starting kukkiri, for example
   `setx HF_ENDPOINT https://hf-mirror.com` in a Command Prompt, then restart kukkiri. Or download the model's folder
   from [Hugging Face](https://huggingface.co/treehog/kukkiri/tree/main) by hand into one folder and pick it as
-  **Weights folder** in Advanced. `kiyo-ltx-v1.1` needs the files of `ltx-v1.1/`, `ltx-v1/` and
+  **Weights folder** in Advanced. `kiyo-ltx-v1.2` needs the files of `ltx-v1.2/`, `ltx-v1/` and
   `shared/ltx-2.5-22b-distilled/`.
 - **"ran out of system memory" with kiyo-ltx:** close other programs and let Windows manage the page file size
   (System Properties → Advanced → Performance Settings → Advanced → Virtual memory).

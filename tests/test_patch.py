@@ -471,6 +471,11 @@ def test_the_apply_command(tmp_path, capsys):
                            "later": 1}) == "made with kiyo-ltx-v1.1, strength 0.7, sensitivity normal, min area 9%"
     assert cli._made_with({"model": "kiyo-v4", "ltx_strength": None, "sensitivity": "high", "ltx_min_size": None}) == \
         "made with kiyo-v4, sensitivity high"
+    from kukkiri.remaster import RemasterConfig, made_with
+
+    assert cli._made_with(made_with(RemasterConfig(ltx=True, version="ltx-v1.1", ltx_strength=0.7, sensitivity="normal"))) == \
+        "made with kiyo-ltx-v1.1, detector v1, strength 0.7, sensitivity normal, min area 9%"
+    assert cli._made_with(made_with(RemasterConfig(version="v4", sensitivity="high"))) == "made with kiyo-v4, detector v1, sensitivity high"
     code, err = _main(["apply", str(_video(tmp_path / "c.mp4", 1)), str(made), "-o", str(tmp_path / "d.mp4")], capsys)
     assert code == 1 and "is not the video this patch was made from" in err and "Traceback" not in err
     code, err = _main(["apply", str(tmp_path / "none.mp4"), str(made)], capsys)
