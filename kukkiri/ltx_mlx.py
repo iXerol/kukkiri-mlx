@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 
-def _pixels(crops: np.ndarray) -> np.ndarray:
+def _pixels(crops: np.ndarray, xp=np):
     if crops.ndim != 4 or crops.shape[-1] != 3 or crops.dtype != np.uint8:
         raise ValueError("Expected uint8 BGR frames in THWC layout")
     n, h, w, _ = crops.shape
@@ -13,22 +13,27 @@ def _pixels(crops: np.ndarray) -> np.ndarray:
         raise ValueError("Expected frames with positive dimensions divisible by 32")
     # LTX compresses every eight frames after the first.
     extra = (1 - n) % 8
-    pixels = np.empty((1, 3, n + extra, h, w), dtype=np.float32)
-    pixels[0, :, :n] = crops[..., ::-1].transpose(3, 0, 1, 2)
+    pixels = xp.asarray(crops) if xp is np else xp.array(crops)
+    pixels = pixels[..., ::-1].transpose(3, 0, 1, 2)[None]
     if extra:
-        pixels[:, :, n:] = pixels[:, :, n - 1:n]
-    pixels /= 127.5
-    pixels -= 1.0
-    return pixels
+        tail = xp.broadcast_to(pixels[:, :, -1:], (1, 3, extra, h, w))
+        pixels = xp.concatenate([pixels, tail], axis=2)
+    return pixels.astype(xp.float32) / 127.5 - 1.0
 
 
-def _frames(pixels: np.ndarray, count: int) -> np.ndarray:
+def _frames(pixels, count: int, xp=np) -> np.ndarray:
     if pixels.ndim != 5 or pixels.shape[:2] != (1, 3) or not 0 < count <= pixels.shape[2]:
         raise ValueError("Invalid decoded video shape")
-    bgr = pixels[0, ::-1, :count].transpose(1, 2, 3, 0)
-    if not np.isfinite(bgr).all():
+    bgr = pixels[0, ::-1, :count].transpose(1, 2, 3, 0).astype(xp.float32)
+    finite = xp.isfinite(bgr).all()
+    frames = xp.clip(xp.round((bgr + 1) * 127.5), 0, 255)
+    if xp is not np:
+        # Evaluate validation and conversion together before the host transfer.
+        frames = xp.contiguous(frames.astype(xp.uint8))
+        xp.eval(frames, finite)
+    if not finite.item():
         raise ValueError("Non-finite MLX decoder output")
-    return np.ascontiguousarray(np.clip(np.rint((bgr + 1) * 127.5), 0, 255), dtype=np.uint8)
+    return np.array(frames, dtype=np.uint8, order="C")
 
 
 class MlxVideoCodec:
@@ -60,7 +65,7 @@ class MlxVideoCodec:
     def encode(self, crops: np.ndarray):
         import mlx.core as mx
 
-        pixels = mx.array(_pixels(crops), dtype=mx.bfloat16)
+        pixels = _pixels(crops, mx).astype(mx.bfloat16)
         if len(crops) <= 17 and max(crops.shape[1:3]) <= 192:
             return self.encoder.encode(pixels)
         from ltx_core_mlx.model.video_vae.tiling import prepare_tiles_for_encoding
@@ -82,14 +87,14 @@ class MlxVideoCodec:
         import mlx.core as mx
 
         if count <= 17 and max(latent.shape[-2:]) <= 6:
-            return _frames(np.asarray(self.decoder.decode(latent).astype(mx.float32)), count)
+            return _frames(self.decoder.decode(latent), count, mx)
         chunks = self.decoder.tiled_decode(latent, self._tiles())
         out = np.empty((count, latent.shape[-2] * 32, latent.shape[-1] * 32, 3), np.uint8)
         offset = 0
         for chunk in chunks:
             n = min(count - offset, chunk.shape[2])
             if n:
-                out[offset:offset + n] = _frames(np.asarray(chunk.astype(mx.float32)), n)
+                out[offset:offset + n] = _frames(chunk, n, mx)
                 offset += n
         if offset != count:
             raise ValueError("Incomplete MLX VAE decode")
@@ -130,7 +135,42 @@ def _video_key(name):
     return not any(s in name for s in ("audio_", "av_ca_", "scale_shift_table_a2v_", "scale_shift_table_v2a_"))
 
 
-def _load_model(path, adapter=None, extra=0.0):
+class _PromptSchedule:
+    """One prompt, adapter and set of scalar timesteps per restorer."""
+
+    def __init__(self, sigmas):
+        self.sigmas = sigmas
+        self.sigma = None
+        self.remaining = 0
+
+
+class _PromptProjection:
+    """Reuse the fixed prompt's K/V projections, one result per scalar sigma."""
+
+    def __init__(self, layer, schedule):
+        self.layer = layer
+        self.schedule = schedule
+        self.outputs = {}
+
+    def __call__(self, x):
+        sigma = self.schedule.sigma
+        if sigma not in self.outputs:
+            y = self.layer(x)
+            if not self.outputs:
+                # The last step releases the weights. Budget for the first step
+                # too, when we still need them to compute the second projection.
+                size = y.nbytes * len(self.schedule.sigmas)
+                cost = size - min(self.layer.weight.nbytes, y.nbytes)
+                if cost > self.schedule.remaining:
+                    return y
+                self.schedule.remaining -= cost
+            self.outputs[sigma] = y
+            if len(self.outputs) == len(self.schedule.sigmas):
+                self.layer = None
+        return self.outputs[sigma]
+
+
+def _load_model(path, adapter=None, extra=0.0, prompt_schedule=None):
     import json
     import logging
 
@@ -167,7 +207,12 @@ def _load_model(path, adapter=None, extra=0.0):
             return mx.array(t.view(torch.uint16).numpy()).view(mx.bfloat16)
         return mx.array(t.numpy())
 
-    class AdaptedLinear(nn.QuantizedLinear):
+    class PackedLinear(nn.Module):
+        def __call__(self, x):
+            y = mx.quantized_matmul(x, self.weight, self.scales, self.biases, transpose=True, group_size=64, bits=8)
+            return y + self.bias if "bias" in self else y
+
+    class AdaptedLinear(PackedLinear):
         def __call__(self, x):
             base = super().__call__(x)
             update = (x @ self.lora_a.T) @ self.lora_b.T
@@ -200,12 +245,14 @@ def _load_model(path, adapter=None, extra=0.0):
     block_bytes = 288 << 20
     if pairs:
         block_bytes += Path(adapter).stat().st_size // config.num_layers
-    keep = min(config.num_layers, max(0, (mx.get_memory_limit() - (7 << 30)) // block_bytes))
+    budget = max(0, mx.get_memory_limit() - (7 << 30))
+    keep = min(config.num_layers, budget // block_bytes)
     logging.getLogger(__name__).info("MLX: keeping %d/%d Transformer blocks resident", keep, config.num_layers)
 
     def bind(block, index):
         state = {k.split(".", 2)[2]: read_tensor(source, keys[k]) for k in groups[index]}
         modules = dict(block.named_modules())
+        ready = []
         for name, layer in modules.items():
             scale = state.pop(name + ".weight_scale", None)
             if scale is None:
@@ -216,10 +263,9 @@ def _load_model(path, adapter=None, extra=0.0):
             packed = (w.view(mx.uint8) ^ mx.array(128, dtype=mx.uint8)).view(mx.uint32)
             scales = mx.repeat(scale[:, None], w.shape[1] // 64, axis=1).astype(mx.bfloat16)
             offsets = -128 * scales
-            mx.eval(packed, scales, offsets)
+            ready.extend((packed, scales, offsets))
             pair = pairs.get(f"transformer_blocks.{index}.{name}")
-            linear = AdaptedLinear if pair else nn.QuantizedLinear
-            quant = linear(w.shape[1], w.shape[0], "bias" in layer, group_size=64, bits=8)
+            quant = AdaptedLinear() if pair else PackedLinear()
             if pair:
                 quant.lora_a = read_tensor(lora, pair[0]).astype(mx.bfloat16)
                 quant.lora_b = read_tensor(lora, pair[1]).astype(mx.bfloat16)
@@ -231,11 +277,20 @@ def _load_model(path, adapter=None, extra=0.0):
         if any(v.dtype == mx.int8 for v in state.values()):
             raise ValueError("Missing kiyo-ltx INT8 weight scale")
         block.load_weights(list(state.items()), strict=False)
+        # Materialize all projections together, releasing the transient INT8 block.
+        mx.eval(ready)
+        if index < keep and prompt_schedule is not None:
+            for attr in ("to_k", "to_v"):
+                layer = getattr(block.attn2, attr)
+                if isinstance(layer, PackedLinear):
+                    setattr(block.attn2, attr, _PromptProjection(layer, prompt_schedule))
         return block
 
     blocks = model.transformer_blocks
     for i in range(keep):
         bind(blocks[i], i)
+    if prompt_schedule is not None:
+        prompt_schedule.remaining = max(0, budget - mx.get_active_memory())
     if keep == config.num_layers:
         return X0Model(model), None
 
@@ -252,6 +307,7 @@ class MlxRestorer:
 
     def __init__(self, weights_dir, *, version=None, strength=1.0, adapter=None):
         import mlx.core as mx
+        from kukkiri.ltx import SIGMAS
         from kukkiri.weights import adapter_extra, lora_path, ltx_paths, mlx_codec_dir
 
         transformer, _, prompt = ltx_paths(Path(weights_dir), version)
@@ -260,7 +316,8 @@ class MlxRestorer:
             adapter = lora_path(weights_dir, version)
         self.codec = MlxVideoCodec(mlx_codec_dir(Path(weights_dir)))
         self.context = mx.load(str(prompt))["video_encoding"].astype(mx.bfloat16)
-        self.model, self.block_provider = _load_model(transformer, adapter, extra)
+        self._prompt_schedule = _PromptSchedule(SIGMAS[:-1])
+        self.model, self.block_provider = _load_model(transformer, adapter, extra, self._prompt_schedule)
 
     def warm(self, n_frames):
         # MLX compiles on demand. Avoid a separate full-length dummy clip.
@@ -308,7 +365,8 @@ class MlxRestorer:
         keyframes = first_latent_frame_keyframes_mask(x.shape[1], dims[1] * dims[2], batch=1)
         sigmas = mx.array(SIGMAS)
         step = EulerDiffusionStep()
-        for i, sigma in enumerate(SIGMAS[:-1]):
+        for i, sigma in enumerate(self._prompt_schedule.sigmas):
+            self._prompt_schedule.sigma = sigma
             pred, _ = self.model(x, None, mx.array([sigma]), video_text_embeds=self.context, keyframes_mask=keyframes,
                                  block_provider=self.block_provider, video_positions=state.positions,
                                  video_timesteps=state.denoise_mask[..., 0] * sigma)

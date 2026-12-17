@@ -118,11 +118,15 @@ class MlxInferenceTests(unittest.TestCase):
             out = restorer.restore_canvas(frames, frames[:1])
             self.assertEqual(out.shape, frames.shape)
             self.assertEqual(out.dtype, np.uint8)
+            # The same prompt projections must work with different clips and lead masks.
+            other = frames[:1] + 48
+            second = restorer.restore_canvas(other)
             old = mx.set_memory_limit(6 << 30)
             try:
                 streamed = MlxRestorer(folder)
                 self.assertIsNotNone(streamed.block_provider)
                 np.testing.assert_array_equal(streamed.restore_canvas(frames, frames[:1]), out)
+                np.testing.assert_array_equal(streamed.restore_canvas(other), second)
 
                 from kukkiri.weights import lora_path, ltx_paths
 
@@ -151,3 +155,27 @@ class MlxInferenceTests(unittest.TestCase):
                 np.testing.assert_allclose(np.array(project(1) - base), 1, atol=0.02)
             finally:
                 mx.set_memory_limit(old)
+
+
+def test_fixed_prompt_cache_is_bounded_and_step_specific():
+    from kukkiri.ltx_mlx import _PromptProjection, _PromptSchedule
+
+    class Layer:
+        weight = np.zeros(8, dtype=np.int8)
+
+        def __call__(self, x):
+            return x * 2
+
+    schedule = _PromptSchedule((1.0, 0.725))
+    schedule.remaining = 8
+    cached, uncached = (_PromptProjection(Layer(), schedule) for _ in range(2))
+    for sigma in schedule.sigmas:
+        schedule.sigma = sigma
+        x = np.full(2, sigma, dtype=np.float32)
+        np.testing.assert_array_equal(cached(x), uncached(x))
+    assert schedule.remaining == 0
+    assert cached.layer is None and not uncached.outputs
+    for sigma in schedule.sigmas:
+        schedule.sigma = sigma
+        x = np.full(2, sigma, dtype=np.float32)
+        np.testing.assert_array_equal(cached(x), uncached(x))
