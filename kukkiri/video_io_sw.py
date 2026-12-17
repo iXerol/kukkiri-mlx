@@ -137,6 +137,9 @@ def encoder_args(codec: str, qp: int, max_bitrate: int | None) -> list[str]:
     hevc = codec == "hevc"
     if sys.platform == "darwin":
         vt = ["-c:v", "hevc_videotoolbox"] if hevc else ["-c:v", "h264_videotoolbox", "-profile:v", "high"]
+        if not hevc:
+            # Signal left-sited chroma so decoders align the 4:2:0 samples correctly.
+            vt.extend(["-bsf:v", "h264_metadata=chroma_sample_loc_type=0"])
         return [*vt, *(["-b:v", str(max_bitrate)] if max_bitrate else ["-q:v", "80"])]
     lib = ["-c:v", "libx265" if hevc else "libx264", "-preset", "veryfast"]
     if max_bitrate:

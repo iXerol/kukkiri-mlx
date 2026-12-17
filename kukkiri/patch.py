@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import tempfile
+from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path
 
@@ -236,9 +237,10 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
     graph = (f"[0:v]{stamp}[o];[1:v:0]{stamp}[c];[1:v:1]scale={w}:{h}:flags=bilinear,format=gray,{stamp}[m];"
              "[c][m]alphamerge[p];[o][p]overlay=format=yuv420:eof_action=pass:repeatlast=0[v]")
     rate = int(info.get("bit_rate") or 0)
+    enc = encoder_args("h264", APPLY_QP, rate or None)
     lay = [ffmpeg, "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", f"{fps:.6f}",
            "-i", "-", "-i", str(patch), "-filter_complex", graph, "-map", "[v]", "-pix_fmt", "yuv420p",
-           *frame_rate_mode(ffmpeg, "passthrough"), *encoder_args("h264", APPLY_QP, rate or None), "-bf", "0", "-f", "h264", "-"]
+           *frame_rate_mode(ffmpeg, "passthrough"), *enc, "-bf", "0", "-f", "h264", "-"]
     read = [ffmpeg, "-loglevel", "error", "-noautorotate", "-i", str(original), "-map", "0:v:0",
             *frame_rate_mode(ffmpeg, "passthrough"), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]
     errs = [tempfile.TemporaryFile(), tempfile.TemporaryFile()]
@@ -284,7 +286,9 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
             p.wait()
             for s in (p.stdin, p.stdout):
                 if s is not None and not s.closed:
-                    s.close()
+                    # A killed encoder may have closed its input after a source mismatch.
+                    with suppress(BrokenPipeError):
+                        s.close()
         for f in errs:
             f.close()
     return n_out
