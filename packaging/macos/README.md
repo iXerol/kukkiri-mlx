@@ -1,17 +1,16 @@
 # macOS releases
 
 Run **Actions → macOS release → Run workflow** for an ad hoc test ZIP. This
-uses no Apple credentials. Download the artifact and extract its inner ZIP
-with Archive Utility or `ditto -x -k` to preserve the bundle.
+uses no Apple credentials. The single macOS job runs the CLI and Qt checks,
+builds and smoke-tests the app, then uploads the ZIP as a workflow artifact.
+Download the artifact and extract it with Archive Utility or `ditto -x -k`
+to preserve the bundle.
 
-Publishing a GitHub Release on this fork with a tag such as `v0.1.0` builds
-the app on Apple Silicon and runs the portable CLI and Qt tests on Linux.
-After those jobs pass, a dedicated macOS job signs the app. A Linux job
-submits the signed ZIP through the Apple Notary API and waits for acceptance.
-A separate macOS test job staples the ticket, checks Gatekeeper, verifies
-the signature and runs the packaged app's smoke test. A Linux job then
-attaches the tested `Kukkiri-MLX-macOS-arm64.zip` to the release.
-The upload will not overwrite an existing asset.
+Publishing a GitHub Release on this fork builds the app, runs the same checks,
+signs it, submits it through the Apple Notary API, staples the accepted ticket,
+checks Gatekeeper, verifies the signature, smoke-tests the packaged app and
+attaches `Kukkiri-MLX-macOS-arm64.zip` to the release. These steps run in order
+on one macOS runner. The upload will not overwrite an existing asset.
 
 ## Signing setup
 
@@ -45,8 +44,7 @@ gh secret set ASC_ISSUER_ID
 gh secret set ASC_PRIVATE_KEY < /path/to/AuthKey.p8
 ```
 
-The signing job uses a temporary keychain on a fresh hosted runner. The
-workflow uses the built-in GitHub token with `contents: write` only in the
-publish job. The app uses the hardened runtime with no entitlement exceptions.
+The workflow uses a temporary keychain on a fresh hosted runner and the built-in
+GitHub token to attach the release asset. The app uses the hardened runtime with no entitlement exceptions.
 The hosted smoke test checks the Qt UI and CLI without requiring a Metal GPU.
 Test MLX inference separately on Apple Silicon before publishing.
