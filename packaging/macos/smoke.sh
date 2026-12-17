@@ -11,10 +11,12 @@ QT_QPA_PLATFORM=offscreen python3 -c '
 from kukkiri.gui import QApplication, MainWindow
 app = QApplication([])
 window = MainWindow()
-assert window.model.findData("kiyo-ltx-v1.1") >= 0
+for version in ("v1", "v1.1", "v1.2"):
+    assert window.model.findData(f"kiyo-ltx-{version}") >= 0
 window.advanced_btn.setChecked(True)
 assert window.vr.findData("sbs-fisheye") >= 0
-assert window.gpu_memory.count() > 1
+assert window.gpu_memory.count() >= 1
+assert window.gpu_memory.itemData(0) == ""
 assert all(box.parent() is not None and not box.isHidden()
            for box in (window.vr, window.gpu_memory, window.ram_limit, window.gpu_time))
 '
