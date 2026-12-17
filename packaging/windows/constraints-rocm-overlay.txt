@@ -1,7 +1,0 @@
-# The AMD build's pins on top of constraints.txt (rocm_build.py): these replace or add to its lines; everything else
-# (transformers, numpy, PySide6, ...) comes from constraints.txt, so shared pins are edited once.
-torch==2.14.0+rocm10.2.0
-torchvision==0.29.0+rocm10.2.0
-torchaudio==2.11.0.3+rocm10.2.0
-rocm==10.2.0
-rocm-bootstrap==0.3.0

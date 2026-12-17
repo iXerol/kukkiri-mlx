@@ -1,4 +1,0 @@
-# Linux, NVIDIA (CUDA 13): installed by install.sh and the Dockerfile, in file order
---index-url https://download.pytorch.org/whl/cu130
-torch==2.14.0
-torchvision==0.29.0
