@@ -7,10 +7,8 @@ They are published at [treehog/kukkiri](https://huggingface.co/treehog/kukkiri) 
 The first restore downloads them: the detector (RF-DETR seg-medium, 141 MB, plus its 65 MB ONNX export) and the
 restorer (BasicVSR++, 39 MB) as safetensors, and a second detector for restoring (141 MB plus its 65 MB ONNX, in
 `restore/`; the first one does the input check and add-mosaic), checked against the SHA-256 in `kukkiri/weights.py`. They go to a per-user folder
-(`%LOCALAPPDATA%\kukkiri\weights\<version>` on Windows, `~/.cache/kukkiri/weights/<version>` elsewhere), or to the folder in
-`KUKKIRI_WEIGHTS` or `--weights`. The Windows app downloads them on first use into the `models` folder inside the
-folder you installed it to (kiyo-ltx needs about 17 GB there); versions already downloaded to the per-user folder by an
-older install stay where they are. To fetch them ahead of time:
+(`~/.cache/kukkiri/weights/<version>` on macOS), or to the folder in `KUKKIRI_WEIGHTS` or `--weights`. To fetch them
+ahead of time:
 
 ```
 kukkiri download-weights [folder]
@@ -33,4 +31,4 @@ A restore detector of your own in a model's `restore/` folder (a trained `detect
 other than the published one) is used instead, whichever detector is picked, and the log says so.
 With `v1` picked, `kukkiri download-weights` replaces such a file with the published one, as it always has.
 
-TensorRT engines are built into the same folder on the first run, which takes a few minutes and is cached afterwards.
+The MLX components and model weights are downloaded on first use and cached in the weights folder.

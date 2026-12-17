@@ -24,42 +24,15 @@ normally censored.
 
 ## Requirements
 
-- An NVIDIA GTX 16-series / RTX 20-series or newer GPU (compute capability 7.5+) and driver 580 or newer, an AMD
-  Radeon RX 7900 / 7800 / 7700 or RX 9070 / 9060 on Windows or Linux ([alpha](docs/windows.md#amd-gpus-alpha)),
-  or an Apple Silicon Mac ([experimental](#mac-apple-silicon-experimental))
-- With pip: Python 3.10+ and `ffmpeg` on the `PATH` (the Windows app includes both)
+- An Apple Silicon Mac ([experimental](#mac-apple-silicon-experimental))
+- With pip: Python 3.10+ and `ffmpeg` on the `PATH`
 
 ## Install
 
-The Windows installer and Linux instructions below use upstream kukkiri.
+### Windows and Linux
 
-### Windows
-
-Download the installer, [kukkiri-setup.exe](https://huggingface.co/treehog/kukkiri/resolve/main/windows/kukkiri-setup.exe)
-(about 3 GB), and follow the [Windows guide](docs/windows.md), which walks through installing and using the app with
-screenshots. For an AMD GPU, download [kukkiri-setup-amd.exe](https://huggingface.co/treehog/kukkiri/resolve/main/windows/kukkiri-setup-amd.exe) instead
-([alpha](docs/windows.md#amd-gpus-alpha)).
-
-On Windows, use the installer rather than pip: a working pip setup needs NVIDIA's package index
-(`--extra-index-url https://pypi.nvidia.com`), PyTorch's CUDA 13 builds, ffmpeg on the `PATH` and the CUDA 12 runtime
-next to PyNvVideoCodec, all of which the installer brings with it. A plain `pip install` can pick a CPU-only PyTorch
-or versions that do not work together.
-
-### Linux
-
-```
-git clone https://github.com/treehog2/kukkiri && cd kukkiri
-./install.sh            # add --gui for the desktop app
-```
-
-Or with Docker (NVIDIA Container Toolkit, driver 580 or newer):
-
-```
-docker run --rm --gpus all -v "$PWD:/data" -v "$PWD/weights:/weights" -e KUKKIRI_LOG_DIR=/data/logs \
-    ghcr.io/treehog2/kukkiri restore /data/input.mp4 -o /data/restored.mp4 --weights /weights
-```
-
-Details, the desktop app, several GPUs and memory settings: [Linux guide](docs/linux.md).
+This fork's packaged application is for Apple Silicon macOS. For Windows and Linux builds and instructions, see the
+[upstream kukkiri project](https://github.com/treehog2/kukkiri).
 
 ### Mac (Apple Silicon, experimental)
 
@@ -141,10 +114,7 @@ GPU decoder cannot read directly (AVI, WMV, MPEG-TS, ...) are converted to MP4 f
 Subtitles are kept. Image subtitles (e.g. Blu-ray) need an `.mkv` output: `-o restored.mkv`.
 
 The output can be played while it is written (`<name>.part`, renamed when done; in the app, **Watch** opens it in VLC,
-except with kiyo-ltx on GPUs under 15 GB, or under 20 GB for video above 1080p, which write the video only in their last pass). On an NVIDIA GPU, a video of 15
-minutes or more is restored in parts, kept in a `<output>.kukkiri-job` folder until it is done: if the restore is
-interrupted, run the same command again and it carries on from the last finished part. The folder needs up to about
-twice the output's size on the output's disk.
+except with kiyo-ltx on GPUs under 15 GB, or under 20 GB for video above 1080p, which write the video only in their last pass).
 
 | Option | |
 |---|---|
@@ -158,8 +128,6 @@ twice the output's size on the output's disk.
 | `--patch` | also write a small patch file; `kukkiri apply` rebuilds the restored video from it and the original, no GPU needed (alpha, [details](docs/patches.md)) |
 | `--codec hevc` | HEVC output: about a third smaller at the same quality (`h264`, the default, plays everywhere) |
 | `--quality smaller` / `higher` | Output size and quality: `same` (the default) is about the source's bitrate, `smaller` about 0.7x (a little softer), `higher` about 1.5x |
-| `--gpu 1` | restore on another NVIDIA GPU (numbered as `nvidia-smi` lists them) |
-| `--gpus 0,1` / `all` | split each video across several NVIDIA GPUs |
 | `--restart` | start an interrupted restore over instead of resuming it |
 | `--previews` | also write up to three watermarked before/after clips |
 | `--skip-check` | restore even if the input looks uncensored |
@@ -194,19 +162,18 @@ How kukkiri works: [docs/how-it-works.md](docs/how-it-works.md).
 - **Some mosaic is left, often faint or in dark scenes:** set the detection sensitivity to High (Advanced, or
   `--sensitivity high`).
 - **The models do not download (no access to huggingface.co):** set a mirror, e.g. `HF_ENDPOINT=https://hf-mirror.com`
-  (Windows: `setx HF_ENDPOINT https://hf-mirror.com`, then restart kukkiri), or download the model's folder from
+  or download the model's folder from
   [Hugging Face](https://huggingface.co/treehog/kukkiri/tree/main) by hand into one folder and use it as the Weights
   folder (`--weights`).
-- **Windows, "ran out of system memory" with kiyo-ltx:** close other programs and let Windows manage the page file
-  size.
 
 Report bugs and ask questions about this fork on [kukkiri-mlx Issues](https://github.com/iXerol/kukkiri-mlx/issues).
 The [kukkiri-mlx repository](https://github.com/iXerol/kukkiri-mlx) contains the fork's source and releases.
-The original kukkiri maintainers do not maintain this fork. See [upstream discussions](https://github.com/treehog2/kukkiri/discussions)
-and [upstream issues](https://github.com/treehog2/kukkiri/issues) for the original project.
+This fork is maintained independently. For Windows and Linux support, visit the
+[upstream kukkiri project](https://github.com/treehog2/kukkiri), its [discussions](https://github.com/treehog2/kukkiri/discussions)
+and [issues](https://github.com/treehog2/kukkiri/issues).
 
 When reporting a bug, include the log from **Save log** in the app or from the CLI run.
-Every run keeps one in `%LOCALAPPDATA%\kukkiri\logs` (Windows) or `~/.cache/kukkiri/logs` (the last 30). It lists
+Every run keeps one in `~/.cache/kukkiri/logs` (the last 30). It lists
 your GPU, RAM and versions. kukkiri replaces your user folder, video names and their folders in it, but please read
 the log before posting it and remove anything you would rather keep private.
 

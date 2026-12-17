@@ -16,9 +16,6 @@ kukkiri restore input.mp4 --model kiyo-ltx-v1.2
   15 GB (20 GB for video above 1080p) it also runs in three passes (find the mosaics, restore the large ones with LTX, then the small ones and the
   video), so the models are never on the GPU together; it needs about 8 GB free, so close other GPU programs on an
   8 GB card. It stops with a message on less than 7.5 GB.
-- System memory (RAM): **32 GB recommended** on Windows with a GPU under 32 GB. With less than 24 GB of RAM there it
-  runs in the three passes too, which worked with 16 GB of RAM but left nothing free: close other programs first; it
-  may still run out.
 - Cards older than the RTX 30 series (RTX 20, GTX 16) work too, but slowly: they lack bf16 support, so kiyo-ltx
   computes some steps in smaller pieces (about 90 s per 3 s of video on a T4).
 - About a 17 GB download on first use; later kiyo-ltx updates are much smaller.
@@ -27,16 +24,15 @@ kukkiri restore input.mp4 --model kiyo-ltx-v1.2
 After that, a 10-second 1080p clip takes about 45 seconds on a high-end GPU, including loading the model.
 
 Videos above 30 fps are restored at 30 fps by default (59.94 becomes 29.97), which halves the work; `--keep-fps` keeps
-the full frame rate at about twice the time. On NVIDIA and AMD, VR with kiyo-ltx needs a GPU with 32 GB ([VR](vr.md)).
+the full frame rate at about twice the time. On Apple Silicon, VR processing uses the unified-memory budget described below ([VR](vr.md)).
 
 `--ltx-strength` (default 1.0, recommended 0.7 to 1.2; **kiyo-ltx strength** in the app) sets how strongly the restoration
 training applies. Lower values invent less detail but restore less firmly.
 
-## Install on Linux
+## Windows and Linux
 
-The Windows app, `./install.sh` and the Docker image include everything it needs. By hand, install the files in
-[packaging/linux](../packaging/linux) in order: `requirements-torch.txt`, `requirements-base.txt`, then
-`requirements-nodeps.txt` with `--no-deps` (the LTX packages' own pins are older than the versions kiyo-ltx uses).
+This fork packages the MLX build for Apple Silicon macOS. For Windows and Linux installation instructions, see the
+[upstream kukkiri project](https://github.com/treehog2/kukkiri).
 
 ## Full frame
 
