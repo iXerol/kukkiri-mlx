@@ -60,18 +60,22 @@ video VAE from [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/
 - Side-by-side VR supports both equirectangular and fisheye lenses.
 - kiyo-v4 uses about 3 GB of memory at 1080p and 9 GB at 4K; `--max-1080p` lowers that.
 
-#### Resume an interrupted Apple kiyo-ltx restore
+#### Resume an interrupted Apple Silicon restore
 
-Run the same job again with the same input, output path, model and settings.
+Both kiyo-v4 (MPS) and kiyo-ltx (MLX) use the same checkpoint format.
+Run the job again with the same input, output path, model and settings.
 The app and CLI save completed video segments about every two seconds of output
 in `<output>.kukkiri-resume/` next to the destination. The directory also holds
 patch segments when enabled, compressed detections and lossless model output
 needed for overlapping clips. Keep it private and allow extra disk space.
 The watchable `.part` file can be rebuilt from these segments.
 
-Recovery reads the source again to reconstruct tracking and skips completed
-inference and encoding. The directory is removed after success. To start over,
-use `--restart` or remove the recovery directory while the job is stopped.
+Each completed segment records its frame range and checksums in `index.json`.
+On restart, kukkiri discards the unfinished `pending/` segment, replays the
+encoded segments and reads the source again to reconstruct tracking from
+saved detections. It reuses unblended crops for overlap blending and, for
+kiyo-ltx, temporal conditioning. Only missing clips run through the model.
+The directory is removed after success. To start over, use `--restart` or remove the recovery directory while the job is stopped.
 
 #### Build a local Mac app
 

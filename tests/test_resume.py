@@ -56,17 +56,31 @@ class Model:
         return np.full(cc.crops.shape, 100 + sp[0] // 3, np.uint8)
 
 
-def test_resume_stream_and_patch(tmp_path, monkeypatch):
+class V4Model:
+    def __init__(self):
+        self.calls = []
+
+    def warm(self, n):
+        pass
+
+    def restore_canvases(self, crops):
+        self.calls.extend(len(clip) for clip in crops)
+        return [np.full(clip.shape, 100, np.uint8) for clip in crops]
+
+
+@pytest.mark.parametrize("ltx", [False, True], ids=["v4", "ltx"])
+def test_resume_stream_and_patch(tmp_path, monkeypatch, ltx):
     src, dst, patch = tmp_path / "src.mp4", tmp_path / "out.mp4", tmp_path / "out.patch.mkv"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=256x192:r=30:d=10",
                     "-f", "lavfi", "-i", "sine=d=10", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
     monkeypatch.setenv("KUKKIRI_DEVICE", "mps")
     monkeypatch.setenv("KUKKIRI_PRIMARY_BATCH", "1")
+    monkeypatch.setattr(remaster, "_USER_ENV", None)
     monkeypatch.setattr(remaster.limits, "configure_apple", lambda *a: None)
-    model, detector = Model(), Detector()
-    restorer = SimpleNamespace(warm=model.warm, ltx=model, ltx_min_size=0)
+    model, detector = Model() if ltx else V4Model(), Detector()
+    restorer = SimpleNamespace(warm=model.warm, ltx=model, ltx_min_size=0) if ltx else model
     monkeypatch.setattr(remaster, "_load_models", lambda *args: (detector, restorer))
-    cfg = remaster.RemasterConfig(ltx=True, codec="hevc", version="ltx-v1.2")
+    cfg = remaster.RemasterConfig(ltx=ltx, codec="hevc", version="ltx-v1.2" if ltx else "v4")
     original = resume.SegmentWriter.write_frame
 
     def interrupt(self, frame, times):
@@ -80,13 +94,18 @@ def test_resume_stream_and_patch(tmp_path, monkeypatch):
     cp = resume.Checkpoint(resume.resume_dir(dst))
     assert cp.start == 120 and len(cp.parts) == 2
     assert all(last >= 120 for last in cp.clips.values())
-    before = [i for i, _ in model.calls]
-    assert before[:2] == [0, 84]
+    assert len(model.calls) >= 2 and cp.clips
+    with pytest.raises(Explained, match="different"):
+        other = remaster.RemasterConfig(ltx=not ltx, codec="hevc", version="v4" if ltx else "ltx-v1.2")
+        remaster.remaster(src, dst, tmp_path, config=other, patch=patch)
     monkeypatch.setattr(resume.SegmentWriter, "write_frame", original)
     result = remaster.remaster(src, dst, tmp_path, config=cfg, patch=patch)
     assert result.frames == 300 and probe(dst)["nb_frames"] == 300
     assert detector.count == 300
-    assert [i for i, _ in model.calls] == [0, 84, 168, 252]
+    if ltx:
+        assert [i for i, _ in model.calls] == [0, 84, 168, 252]
+    else:
+        assert model.calls == [96, 96, 96, 48]
     assert read_patch(patch)[1] == 300
     assert not resume.resume_dir(dst).exists()
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(dst), "-map", "0:a", "-map", "0:v",
