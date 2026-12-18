@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from kukkiri import video_io_gpu
-from kukkiri.video_io_gpu import gpu_readable_source, repair_source
+from kukkiri.video_io_gpu import gpu_readable_source
 
 
 def _format(path: Path) -> str:
@@ -79,9 +79,13 @@ def test_mkv_remux_keeps_every_audio_track(tmp_path):
     assert _audio_codecs(gpu_readable_source(_two_audio_mkv(tmp_path / "two_audio.mkv"), tmp_path)) == ["aac", "aac"]
 
 
-def test_repaired_copy_is_mp4_with_every_audio_track(tmp_path):
-    out = repair_source(_two_audio_mkv(tmp_path / "two_audio.mkv"), tmp_path)
-    assert "mp4" in _format(out).split(",") and _audio_codecs(out) == ["aac", "aac"]
+def test_ffprobe_errors_stop_before_conversion(tmp_path, monkeypatch):
+    from kukkiri.errors import FFmpegError
+
+    result = subprocess.CompletedProcess([], 0, stdout="{}", stderr="invalid header")
+    monkeypatch.setattr(video_io_gpu.subprocess, "run", lambda *a, **kw: result)
+    with pytest.raises(FFmpegError, match="invalid header"):
+        gpu_readable_source(tmp_path / "bad.mp4", tmp_path)
 
 
 def _probe_result(stdout: str):
@@ -172,6 +176,10 @@ def test_a_cut_made_without_re_encoding_is_converted_first(tmp_path, caplog):
 
 
 def test_a_single_unshown_frame_is_read_as_is(tmp_path, monkeypatch):
+    from kukkiri import device
+
+    monkeypatch.setattr(device, "nv_video", lambda: False)
+    monkeypatch.setattr(device, "rocm", lambda: False)
     src = _clip(tmp_path / "in.mp4")
     monkeypatch.setattr(video_io_gpu, "_unshown_lead", lambda video: 1)
     assert gpu_readable_source(src, tmp_path) == src
@@ -183,3 +191,114 @@ def test_only_the_start_of_the_file_is_looked_at(tmp_path, monkeypatch):
     cut = _cut(tmp_path, "4.5", gop=150)
     monkeypatch.setattr(video_io_gpu, "LEAD_PACKETS", 20)
     assert video_io_gpu._unshown_lead(cut) == 20
+
+
+def test_audio_only_source_stops_before_conversion(tmp_path):
+    from kukkiri.errors import FFmpegError
+    from kukkiri.video_io import probe
+
+    src = tmp_path / "audio.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.1", str(src)], check=True)
+    with pytest.raises(FFmpegError, match="no usable video"):
+        probe(src)
+    with pytest.raises(FFmpegError, match="no usable video"):
+        gpu_readable_source(src, tmp_path)
+    assert not (tmp_path / "source_readable.mp4").exists()
+
+
+def test_conversion_stops_on_damaged_packets(tmp_path, monkeypatch):
+    from kukkiri import device
+    from kukkiri.errors import FFmpegError
+
+    monkeypatch.setattr(device, "nv_video", lambda: False)
+    src = tmp_path / "damaged.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:r=25:d=4", "-pix_fmt", "yuv444p",
+                    "-c:v", "libx264", "-bf", "0", "-g", "25", str(src)], check=True)
+    packets = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "packet=pos,size",
+                                                 "-of", "json", str(src)]))["packets"]
+    with src.open("r+b") as f:
+        for packet in packets[50:66]:
+            f.seek(int(packet["pos"]))
+            f.write(bytes(int(packet["size"])))
+    with pytest.raises(FFmpegError, match="could not make"):
+        gpu_readable_source(src, tmp_path)
+    assert not (tmp_path / "source_readable.mp4").exists()
+
+
+def test_nvenc_failure_does_not_retry_on_cpu(tmp_path, monkeypatch):
+    from kukkiri import device
+    from kukkiri.errors import FFmpegError
+
+    src = _clip(tmp_path / "in.mp4", "yuv444p")
+    calls = []
+    real_run = subprocess.run
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+
+    def fail(cmd, **kwargs):
+        if "-i" not in cmd or str(src) not in cmd:
+            return real_run(cmd, **kwargs)
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, stderr="decode error")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(FFmpegError, match="decode error"):
+        gpu_readable_source(src, tmp_path)
+    assert len(calls) == 1 and "h264_nvenc" in calls[0]
+
+
+def test_conversion_preserves_irregular_timestamps_and_both_frame_plans(tmp_path, monkeypatch):
+    from kukkiri import device
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+    from kukkiri.video_io import packet_times, probe
+
+    monkeypatch.setattr(device, "nv_video", lambda: False)
+    src = tmp_path / "vfr.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:r=60:d=1",
+                    "-vf", "format=yuv444p,settb=1/1000,setpts='if(lt(N,30),40*N,1200+20*(N-30))+round(3*sin(N))'",
+                    "-enc_time_base", "1/1000", "-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "0",
+                    "-video_track_timescale", "1000", str(src)], check=True)
+    out = gpu_readable_source(src, tmp_path)
+    assert out != src and packet_times(out) == packet_times(src)
+    for limit in (0, 30):
+        cfg = RemasterConfig(max_fps=limit)
+        assert frame_schedule(out, probe(out), cfg) == frame_schedule(src, probe(src), cfg)
+
+
+def test_single_hidden_picture_is_excluded_from_the_schedule(tmp_path, monkeypatch):
+    from kukkiri import device
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+    from kukkiri.video_io import probe
+
+    src, cut = tmp_path / "orig.mp4", tmp_path / "cut.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=25:d=4",
+                    "-c:v", "libx264", "-bf", "0", "-g", "25", str(src)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", "0.04", "-i", str(src), "-t", "2", "-c", "copy", str(cut)], check=True)
+    assert probe(cut)["nb_frames"] == 51
+    timing, repeats = frame_schedule(cut, probe(cut), RemasterConfig())
+    assert timing["frames"] == _frames(cut) == 50 and repeats is None
+    monkeypatch.setattr(device, "rocm", lambda: False)
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+    assert gpu_readable_source(cut, tmp_path, only_check=True) is None
+
+
+@pytest.mark.parametrize("pix_fmt", ["yuv420p", "yuv444p"])
+@pytest.mark.parametrize("container, source_rate", [("ts", 50), ("mkv", 60)])
+def test_conversion_keeps_source_schedule(tmp_path, monkeypatch, pix_fmt, container, source_rate):
+    from kukkiri import device
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+    from kukkiri.video_io import packet_times, probe
+
+    monkeypatch.setattr(device, "rocm", lambda: False)
+    monkeypatch.setattr(device, "nv_video", lambda: False)
+    src = tmp_path / f"irregular.{container}"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=256x192:r=60:d=1",
+                    "-vf", "settb=1/1000,setpts='if(lt(N,30),40*N,1200+20*(N-30))+round(3*sin(N))'",
+                    "-enc_time_base", "1/1000", "-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "0",
+                    "-pix_fmt", pix_fmt, str(src)], check=True)
+    out = gpu_readable_source(src, tmp_path)
+    assert out != src and len(packet_times(out)) == 60
+    for cap, fps in ((0, source_rate), (30, 30)):
+        cfg = RemasterConfig(max_fps=cap)
+        expected = frame_schedule(src, probe(src), cfg)
+        assert expected[0]["fps"] == fps
+        assert frame_schedule(out, probe(out), cfg, src) == expected

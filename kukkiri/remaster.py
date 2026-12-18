@@ -22,7 +22,7 @@ from typing import Callable
 from kukkiri import device, limits
 from kukkiri.video_io import ENCODE_MAX_SIDE
 from kukkiri.device import Device
-from kukkiri.errors import Explained, FFmpegError, SourceTruncated
+from kukkiri.errors import Explained, FFmpegError, SourceDecodeError, SourceTruncated
 from kukkiri.timefmt import hms
 
 logger = logging.getLogger(__name__)
@@ -702,7 +702,12 @@ def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | N
     average = float(info.get("avg_fps") or 0.0)
     fps = nominal or average
     n_frames = int(info.get("nb_frames") or 0)
-    duration = float(info.get("video_duration") or 0)
+    # Container duration can include audio well past the final picture.
+    duration = float(info.get("stream_duration", info.get("video_duration")) or 0)
+    if not duration and video is not None:
+        pts = packet_times(video)
+        if len(pts) > 1 and pts[-1] > pts[0]:
+            duration = (pts[-1] - pts[0]) * len(pts) / (len(pts) - 1)
     if not n_frames and video is not None:
         n_frames = len(packet_times(video))
         if not n_frames and average:
@@ -738,12 +743,22 @@ def output_rate(source_fps: float, stride: int, cfg: RemasterConfig) -> float:
     return min(sampled, limit) if limit else sampled
 
 
-def frame_schedule(video: Path, info: dict, cfg: RemasterConfig):
-    from kukkiri.video_io import frame_repeats, packet_times
+def frame_schedule(video: Path, info: dict, cfg: RemasterConfig, original: Path | None = None):
+    from kukkiri.video_io import frame_repeats, packet_times, probe, same_timeline, visible_frames
+
+    count = visible_frames(video, int(info.get("nb_frames") or 0)) or len(packet_times(video))
+    # Remuxing can change r_frame_rate, but it can also repair TS timestamp
+    # jumps. Do not reintroduce gaps removed from both audio and video.
+    if original is not None and original.resolve() != video.resolve():
+        pts = packet_times(original)
+        if count and len(pts) == count and same_timeline(pts, packet_times(video)):
+            video = original
+            source = probe(original)
+            info = dict(source, stream_duration=source["stream_duration"] or info.get("stream_duration"))
+    info = dict(info, nb_frames=count)
 
     source_fps, stride = stream_rate(info, cfg, video.name, video)
     fps = output_rate(source_fps, stride, cfg)
-    count = int(info.get("nb_frames") or len(packet_times(video)))
     duration = float(info.get("stream_duration") or 0)
     repeats = frame_repeats(video, fps, count, duration, stride, source_fps)
     # Checkpoints address sampled frames. A different mapping would silently
@@ -805,29 +820,8 @@ def _passes_after_oom(restore, live_dir=None):
 
 
 def remaster(src: str | Path, dst: str | Path, weights_dir: str | Path, **kwargs) -> RemasterResult:
-    try:
-        return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
-    except SourceTruncated as e:
-        logger.warning(f"{e}: retrying from a repaired copy")
-        expected, fps = e.expected, e.fps
-    from kukkiri.video_io import probe
-    from kukkiri.video_io_gpu import repair_source
-
-    work = Path(tempfile.mkdtemp(prefix="repair_", dir=str(kwargs["scratch"]) if kwargs.get("scratch") else None))
-    try:
-        repaired = repair_source(Path(src), work, ffmpeg=kwargs.get("ffmpeg", "ffmpeg"))
-        got = int(probe(repaired).get("nb_frames") or 0)
-        if got < expected - max(2, round(fps)):
-            raise SourceTruncated(got, expected, fps)
-        if kwargs.get("patch"):
-            logger.warning("no patch file is written for a damaged video: it is restored from a repaired copy")
-        again = {**kwargs, "original": kwargs.get("original") or src, "patch": None}
-        r = _passes_after_oom(lambda: _remaster_once(repaired, dst, weights_dir, **again), kwargs.get("live_dir"))
-        if kwargs.get("patch"):
-            _drop_stale_patch(kwargs["patch"])
-        return r
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    kwargs.setdefault("config", RemasterConfig())
+    return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
 
 
 def _patch_refusal(src: Path, cfg: RemasterConfig, copy: bool, section: bool, ffmpeg: str = "ffmpeg") -> str | None:
@@ -940,19 +934,23 @@ def _remaster_once(*args, **kwargs) -> RemasterResult:
     restart = kwargs.pop("restart", False)
     resume_source = kwargs.pop("resume_source", None)
     section = kwargs.pop("resume_section", None)
-    before = set(_HELD)
-    try:
-        if cfg and device.pick() is Device.MPS and not kwargs.get("part") and not kwargs.get("original"):
-            from kukkiri.resume import session
+    src, dst, weights = args
+    job_locked = kwargs.pop("job_locked", False)
+    with contextlib.ExitStack() as cleanup:
+        if not kwargs.get("part") and not job_locked:
+            if cfg and device.pick() is Device.MPS and not kwargs.get("original"):
+                from kukkiri.resume import session
 
-            src, dst, weights = args
-            with session(Path(dst), Path(resume_source or src), cfg, kwargs.get("threshold"), Path(weights),
-                         kwargs.get("patch"), section, restart) as checkpoint:
-                return _restore_once(*args, **kwargs, checkpoint=checkpoint)
-        return _restore_once(*args, **kwargs)
-    finally:
-        for work in set(_HELD) - before:
-            _remove_work(work)
+                kwargs["checkpoint"] = cleanup.enter_context(session(
+                    Path(dst), Path(resume_source or src), cfg, kwargs.get("threshold"), Path(weights),
+                    kwargs.get("patch"), section, restart))
+            else:
+                from kukkiri.split import output_lock
+
+                cleanup.enter_context(output_lock(Path(dst)))
+        work = _make_work(kwargs.pop("scratch", None))
+        cleanup.callback(_remove_work, work)
+        return _restore_once(*args, **kwargs, work=work, cleanup=cleanup)
 
 
 def _restore_once(
@@ -964,7 +962,8 @@ def _restore_once(
     threshold: float | None = None,
     ffmpeg: str = "ffmpeg",
     progress: ProgressCallback | None = None,
-    scratch: str | Path | None = None,
+    work: Path,
+    cleanup: contextlib.ExitStack,
     live_dir: str | Path | None = None,
     on_live_file: LiveCallback | None = None,
     original: str | Path | None = None,
@@ -1002,12 +1001,12 @@ def _restore_once(
             raise Explained(why)
         if why:
             patch = _no_patch(patch, why)
-    work = _make_work(scratch)
     readable = gpu_readable_source(src, work, ffmpeg=ffmpeg)
     info = probe(readable)
     input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
+    timeline = Path(original) if part and original else src
     src = readable
-    timing, repeats = frame_schedule(src, info, cfg)
+    timing, repeats = frame_schedule(src, info, cfg, timeline)
     if checkpoint:
         checkpoint.check_timing(timing)
     if expected_timing is not None and expected_timing != timing:
@@ -1087,7 +1086,6 @@ def _restore_once(
             raise
         import PyNvVideoCodec as nvc
 
-        _remove_work(work)
         if not isinstance(e, nvc.PyNvVCException):
             raise
         logger.warning(f"{src.name}: GPU decoder cannot open the source: {' | '.join(str(e).strip().splitlines()[:3])}")
@@ -1112,10 +1110,12 @@ def _restore_once(
     logger.info(f"encode: source {(input_bitrate or 0) / 1e6:.2f} Mbps -> cap {cap / 1e6 if cap else None} Mbps")
     dst.parent.mkdir(parents=True, exist_ok=True)
     mux = _RawPart(dst) if part else LiveMuxer(
-        src, dst, fps, n_out / fps, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
+        src, dst, fps, n_out / fps, job_locked=True, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
         sar=info.get("sar"), size=(frames.hw[1], frames.hw[0]), rotation=info.get("rotation", 0), codec=cfg.codec,
         subtitles=subtitles, comment=output_comment(made_with(cfg, weights_dir)),
     )
+    if not part:
+        cleanup.callback(mux.kill)
     idr_period = mux.idr_period(fps) if live_dir else fragment_idr_period(fps)
     if part and not idr_period:
         idr_period = LiveMuxer.idr_period(fps)
@@ -1336,19 +1336,24 @@ def _restore_once(
             source.abort()
         if producer is not None:
             producer.join(timeout=30)
-        if isinstance(e, SourceTruncated) and isinstance(writer, FfmpegVideoWriter):
+        if isinstance(e, SourceDecodeError):
+            # The decoder has stopped, but the encoder can still finish the
+            # pictures already accepted, including a short recovery segment.
             try:
-                writer.close()
-            except (FFmpegError, OSError) as error:
+                if checkpoint:
+                    writer.commit()
+                else:
+                    writer.close()
+            except Exception as error:
                 logger.warning("Could not flush the partial video: %s", error)
+                writer.abort()
         else:
             writer.abort()
         if patcher and not patch_failed and not checkpoint:
             patcher.abort()
         why = mux.failure()
         mux.kill()
-        _remove_work(work)
-        if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceTruncated):
+        if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceDecodeError):
             raise RuntimeError(why) from e
         raise
     remaster_s = time.time() - t2
@@ -1369,19 +1374,13 @@ def _restore_once(
     if progress:
         progress(ProgressEvent(99.0, "remux", n_frames, n_frames, 5.0))
     try:
-        if checkpoint:
-            # Keep the destination free until the final remux succeeds, even on SIGKILL.
-            mux.dst = checkpoint.root / ("final" + dst.suffix)
         mux.close()
-        if checkpoint:
-            mux.dst.replace(dst)
     except BaseException:
         if patcher and not patch_failed and not checkpoint:
             patcher.abort()
         raise
-    patch_written = _finish_patch(patcher, patch_failed, int(info.get("nb_frames") or 0), stride) if patcher else ""
+    patch_written = _finish_patch(patcher, patch_failed, timing["frames"], stride) if patcher else ""
     publish_live()
-    _remove_work(work)
     if progress:
         progress(ProgressEvent(100.0, "remux", n_frames, n_frames, 0.0))
     return RemasterResult(
