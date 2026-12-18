@@ -1,6 +1,5 @@
 import gc
 import weakref
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -43,21 +42,15 @@ def test_a_split_restore_frees_the_models_of_the_video_before_it(tmp_path, monke
     assert seen == [None]
 
 
-def test_the_retry_of_a_damaged_source_does_not_keep_the_first_attempts_models(tmp_path, monkeypatch, no_collection):
-    from kukkiri import video_io, video_io_gpu
-
-    first = []
+def test_truncation_stops_after_one_attempt(tmp_path, monkeypatch):
+    calls = []
 
     def once(src, dst, weights, **kw):
-        if not first:
-            model = Model()
-            first.append(weakref.ref(model))
-            raise SourceTruncated(10, 25, 25.0)
-        rm._free_previous_models()
-        return first[0]()
+        calls.append(src)
+        raise SourceTruncated(10, 25, 25.0)
 
     monkeypatch.setattr(rm, "_remaster_once", once)
-    monkeypatch.setattr(video_io_gpu, "repair_source", lambda src, work, ffmpeg="ffmpeg": Path(src))
-    monkeypatch.setattr(video_io, "probe", lambda path: {"nb_frames": 25})
-    assert rm.remaster(tmp_path / "in.mp4", tmp_path / "o.mp4", tmp_path, scratch=tmp_path) is None
-    assert first[0]() is None
+    src = tmp_path / "in.mp4"
+    with pytest.raises(SourceTruncated):
+        rm.remaster(src, tmp_path / "o.mp4", tmp_path, scratch=tmp_path)
+    assert calls == [src]

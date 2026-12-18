@@ -38,6 +38,11 @@ def test_folder_scans_skip_a_split_job_folder(tmp_path):
     job = tmp_path / "film.kukkiri-kiyo-v4.mp4.kukkiri-job"
     job.mkdir()
     (job / "source_readable.mp4").write_bytes(b"x")
+    resume = tmp_path / "film.kukkiri-kiyo-v4.mp4.kukkiri-resume"
+    segment = resume / "segment-000000000000"
+    segment.mkdir(parents=True)
+    (segment / "patch.mkv").write_bytes(b"x")
+    (resume / "final.mp4").write_bytes(b"x")
     assert collect_videos([tmp_path]) == [tmp_path / "film.mp4"]
 
 
@@ -143,7 +148,7 @@ def test_an_output_finished_by_another_run_while_waiting_is_left_alone(tmp_path,
     assert not split.job_dir(dst).exists()
 
 
-def test_a_failed_split_removes_only_an_output_it_could_have_written(tmp_path, monkeypatch):
+def test_a_failure_after_split_publication_keeps_the_output(tmp_path, monkeypatch):
     import pytest
 
     import kukkiri.split as split
@@ -151,17 +156,19 @@ def test_a_failed_split_removes_only_an_output_it_could_have_written(tmp_path, m
     dst = tmp_path / "out.mp4"
 
     def fail(*a, **k):
-        dst.write_bytes(b"half written")
+        if not dst.exists():
+            dst.write_bytes(b"published")
         raise RuntimeError("GPU failed")
 
     monkeypatch.setattr(split, "_split_once", fail)
     with pytest.raises(RuntimeError):
         split.remaster_split(tmp_path / "src.mp4", dst, tmp_path, config=None, gpus=[0])
-    assert not dst.exists()
+    assert dst.read_bytes() == b"published"
     dst.write_bytes(b"done earlier")
+
     with pytest.raises(RuntimeError):
         split.remaster_split(tmp_path / "src.mp4", dst, tmp_path, config=None, gpus=[0])
-    assert dst.exists()
+    assert dst.read_bytes() == b"done earlier"
 
 
 
@@ -374,3 +381,36 @@ def test_a_part_in_passes_reports_every_pass(tmp_path, monkeypatch):
     (tmp_path / "job.json").write_text(json.dumps(meta))
     split.run_parts(tmp_path, [0], tmp_path)
     assert [(m["done"], m.get("early", False)) for m in sent if "done" in m] == [(150, True), (500, True), (925, False)]
+
+
+def test_repaired_job_is_preserved_without_retry(tmp_path, monkeypatch):
+    import json
+
+    from kukkiri import device, split
+    from kukkiri.errors import Explained
+
+    monkeypatch.setattr(device, "nvidia", lambda: True)
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+    src, dst = tmp_path / "src.mp4", tmp_path / "out.mp4"
+    src.touch()
+    job = job_dir(dst)
+    job.mkdir()
+    marker = job / "job.json"
+    marker.write_text(json.dumps({"repaired": True}))
+    with pytest.raises(Explained, match="repaired copy"):
+        split.remaster_split(src, dst, tmp_path, config=RemasterConfig(), gpus=[0])
+    assert marker.exists()
+
+
+def test_folder_ignores_archived_partial_outputs(tmp_path):
+    from kukkiri.cli import collect_videos
+    from kukkiri.mux import keep_partial
+
+    src = tmp_path / "film.mp4"
+    src.touch()
+    part = tmp_path / "custom.mp4.part"
+    for _ in range(2):
+        part.write_bytes(b"partial")
+        saved = keep_partial(part)
+    assert collect_videos([tmp_path]) == [src]
+    assert collect_videos([saved]) == [saved]

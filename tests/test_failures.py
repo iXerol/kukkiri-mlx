@@ -112,17 +112,15 @@ def test_a_video_cut_a_little_short_is_not_a_damaged_source(tmp_path, short, sec
     assert n - 2 <= sum(len(b) for b in FfmpegFrameStore(cut).iter_batches()) < n
 
 
-def test_the_lost_last_frame_is_placed_when_the_end_alone_cannot_be_read(tmp_path, monkeypatch):
+def test_a_clipped_tail_does_not_trigger_another_decode(tmp_path, monkeypatch):
     src = make(tmp_path / "a.mp4", "-c:v", "libx264", "-g", "10", "-movflags", "+faststart", audio=("-an",))
     cut = tmp_path / "cut.mp4"
     cut.write_bytes(src.read_bytes()[:-300])
     run = subprocess.run
 
     def no_part(cmd, *args, **kw):
-        r = run(cmd, *args, **kw)
-        if "-read_intervals" in cmd:
-            r.stdout = json.dumps({**json.loads(r.stdout), "frames": []})
-        return r
+        assert "-read_intervals" not in cmd and not any(str(arg).startswith("frame=") for arg in cmd)
+        return run(cmd, *args, **kw)
 
     monkeypatch.setattr(subprocess, "run", no_part)
     assert sum(len(b) for b in FfmpegFrameStore(cut).iter_batches()) == 49
@@ -145,7 +143,8 @@ def test_frames_lost_before_the_end_are_a_damaged_source(tmp_path, seconds, lost
     bad.write_bytes(d)
     with pytest.raises(SourceTruncated) as e:
         list(FfmpegFrameStore(bad).iter_batches())
-    assert (e.value.decoded, e.value.expected) == (n - 2, n)
+    # Stop at the first damaged packet instead of decoding past the gap.
+    assert (e.value.decoded, e.value.expected) == (lost[0], n)
 
 
 def run(env, *args):
@@ -416,3 +415,42 @@ def test_what_the_log_still_holds_is_written_at_exit(tmp_path, monkeypatch):
         health.log_file[0] = None
     lines = path.read_text().splitlines()
     assert lines[-3:] == ["  x 5", "remaster:   1.0%", "remaster:   9.0%"] or lines[-2:] == ["  x 5", "remaster:   9.0%"]
+
+
+def test_mkv_without_frame_count_stops_on_corrupt_packets(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from kukkiri import video_io_sw
+
+    src = make(tmp_path / "damaged.mkv", "-c:v", "libx264", "-bf", "0", "-g", "25", audio=("-an",), seconds=5)
+    assert probe(src)["nb_frames"] == 0
+    packets = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "packet=pos,size",
+                                                 "-of", "json", str(src)]))["packets"]
+    with src.open("r+b") as f:
+        for packet in packets[50:55]:
+            f.seek(int(packet["pos"]) + 12)
+            f.write(bytes(int(packet["size"]) - 12))
+    monkeypatch.setattr(video_io_sw, "sys", SimpleNamespace(platform="linux"))
+    store = FfmpegFrameStore(src)
+    assert len(store) == 125
+    with pytest.raises((SourceTruncated, FFmpegError)):
+        list(store.iter_batches())
+    assert 0 < store.decoded < 125
+
+
+@pytest.mark.parametrize("index", [190, 198, 199])
+def test_a_complete_but_corrupt_packet_near_eof_is_not_a_short_file(tmp_path, monkeypatch, index):
+    from types import SimpleNamespace
+    from kukkiri import video_io_sw
+
+    src = make(tmp_path / "end.mp4", "-c:v", "libx264", "-bf", "0", "-g", "25", "-movflags", "+faststart",
+               audio=("-an",), seconds=8)
+    packets = json.loads(subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "packet=pos,size", "-of", "json", str(src)]))["packets"]
+    packet = packets[index]
+    with src.open("r+b") as f:
+        f.seek(int(packet["pos"]))
+        f.write(b"\xff" * int(packet["size"]))
+    monkeypatch.setattr(video_io_sw, "sys", SimpleNamespace(platform="linux"))
+    with pytest.raises(SourceTruncated) as error:
+        list(FfmpegFrameStore(src).iter_batches())
+    assert (error.value.decoded, error.value.expected) == (index, 200)

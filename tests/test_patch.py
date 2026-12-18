@@ -410,6 +410,10 @@ def test_a_video_that_rules_a_patch_out_is_restored_without_one(tmp_path, monkey
 
     monkeypatch.setattr(device, "rocm", lambda: False)
     monkeypatch.setattr(device, "nv_video", lambda: True)
+    # Simulate NVDEC's edit-list behavior without requiring an NVENC build.
+    from kukkiri import video_io_gpu
+
+    monkeypatch.setattr(video_io_gpu, "NVENC_H264", video_io_gpu.X264_H264)
     monkeypatch.setattr(remaster, "_load_models", lambda *a, **k: 1 / 0)
     earlier = tmp_path / "o.patch.mkv"
     earlier.write_bytes(b"an earlier patch")
@@ -497,3 +501,23 @@ def test_patch_refuses_the_restores_it_cannot_describe(monkeypatch, flags, named
             cli.main(argv)
         problem = cli._patch_problem(seen["args"])
         assert (problem == f"--patch does not work with {named} yet") if len(argv) > 3 and "--patch" in argv else problem is None
+
+
+def test_apply_preserves_completed_frames_on_source_decode_error(tmp_path):
+    from kukkiri.errors import FFmpegError
+    from kukkiri.video_io import packet_times
+
+    src = _video(tmp_path / "bad.mp4", 4, 25, "-bf", "0", "-g", "25")
+    packets = json.loads(subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pos,size",
+         "-of", "json", str(src)]))["packets"]
+    packet = packets[90]
+    with src.open("r+b") as f:
+        f.seek(int(packet["pos"]))
+        f.write(b"\xff" * int(packet["size"]))
+    made = _write(tmp_path / "bad.patch.mkv", src, 100, skip=lambda i: True)
+    dst = tmp_path / "out.mp4"
+    with pytest.raises(FFmpegError):
+        patch.apply(src, made, dst)
+    assert not dst.exists()
+    assert 0 < len(packet_times(tmp_path / "out.unfinished.mp4")) <= 90
