@@ -20,6 +20,12 @@ def test_shared_metal_budget(monkeypatch):
     assert limits.apple_budget(24 * gib, True)[0] == 10 * gib
     with pytest.raises(ValueError):
         limits.apple_budget(7 * gib, True)
+    monkeypatch.setenv(limits.GPU_MEMORY_ENV, "16")
+    with pytest.raises(ValueError, match="effective Metal budget 6.50 GiB") as error:
+        limits.apple_budget(24 * gib, True, 32 * gib, int(3.5 * gib))
+    assert "RAM budget 16 GiB" in str(error.value)
+    assert "video frame reservation 3.50 GiB" in str(error.value)
+    assert "GPU memory limit 16 GiB" in str(error.value)
 
 
 def test_read_only_frame():

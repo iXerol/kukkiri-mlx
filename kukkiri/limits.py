@@ -157,12 +157,21 @@ def apple_budget(recommended: int, mlx: bool, physical: int | None = None, frame
     ram = ram_gb(physical / gib if physical else None)
     if ram is not None:
         total = min(total, int((ram - RAM_OVERHEAD_GB) * gib) - frame_bytes)
-    if total <= 0:
-        raise ValueError("No room left for Metal after reserving the video frame window")
+    if total <= 0 or (mlx and total < MIN_GPU_MEMORY_GB * gib):
+        requirement = ("kiyo-ltx needs at least 8 GiB of Metal working set"
+                       if mlx else "No room left for the Metal working set")
+        details = [f"effective Metal budget {max(0, total) / gib:.2f} GiB",
+                   f"system recommended maximum {recommended / gib:.2f} GiB"]
+        if gpu_memory_cap() > 0:
+            details.append(f"GPU memory limit {gpu_memory_cap():g} GiB")
+        if ram is not None:
+            details.append(f"RAM budget {ram:g} GiB")
+            details.append(f"system overhead {RAM_OVERHEAD_GB:g} GiB")
+            details.append(f"video frame reservation {frame_bytes / gib:.2f} GiB")
+        advice = " Increase the RAM limit or use All, if set; reduce the video resolution if needed."
+        raise ValueError(f"{requirement} ({', '.join(details)}).{advice}")
     if not mlx:
         return total, 0
-    if total < MIN_GPU_MEMORY_GB * gib:
-        raise ValueError("kiyo-ltx needs at least 8 GiB of available Metal working set")
     reserve = min(5 * gib, max(2 * gib, total // 4))
     return total, total - reserve
 
