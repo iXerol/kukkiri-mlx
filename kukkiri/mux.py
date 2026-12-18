@@ -213,7 +213,9 @@ class _PacketMuxer:
                 audio_until(float(self.frames * tb))
             if self.control is not None:
                 # The parent sends the final playlist policy before closing stdin.
-                self._resumable = self._stopping = os.read(self.control, 1) == b"R"
+                policy = os.read(self.control, 1)
+                self._stopping = policy != b"F"
+                self._resumable = policy == b"R"
             if not self._stopping:
                 audio_until(duration_s)
             if live:
@@ -272,14 +274,12 @@ class GrowingMp4:
             if self._stderr.closed:
                 return
             try:
-                if resumable:
-                    os.write(self._control, b"R")
+                policy = b"R" if resumable else b"S"
+                os.write(self._control, policy if stopping else b"F")
             except BrokenPipeError:
                 pass
             finally:
                 os.close(self._control)
-            if stopping and not resumable and self._proc.poll() is None:
-                self._proc.terminate()
             self._proc.communicate()
             with self._stderr as err:
                 err.seek(max(0, err.seek(0, os.SEEK_END) - 8192))
@@ -303,6 +303,26 @@ class GrowingMp4:
         if self._error is None and self._proc.poll() not in (None, 0):
             self.close()
         return self._error
+
+
+def keep_partial(part: Path) -> Path:
+    dst = part.with_suffix("")
+    index = 1
+    while True:
+        suffix = "" if index == 1 else f".{index}"
+        kept = dst.with_name(f"{dst.stem}.unfinished{suffix}.mp4")
+        try:
+            kept.touch(exist_ok=False)
+        except FileExistsError:
+            index += 1
+            continue
+        try:
+            part.replace(kept)
+        except OSError:
+            _unlink(kept)
+            raise
+        logger.warning("Partial video saved to %s", kept)
+        return kept
 
 
 class LiveMuxer:
@@ -333,6 +353,8 @@ class LiveMuxer:
             aspect = f"{dar.numerator}:{dar.denominator}"
         self.cut = ["-t", f"{duration_s:.3f}"]
         self.video_only = partial_path(self.dst)
+        if self.video_only.exists():
+            keep_partial(self.video_only)
         self.final = ["-bsf:v", f"{codec}_metadata=sample_aspect_ratio={sar[0]}/{sar[1]}", "-aspect", aspect] if sar else []
         if codec == "hevc":
             self.final += ["-tag:v", "hvc1"]
@@ -390,14 +412,25 @@ class LiveMuxer:
         snap.write_text("\n".join(kept) + "\n")
         return snap
 
+    def _save_partial(self) -> Path:
+        try:
+            if self.video_only.exists() and self.video_only.stat().st_size:
+                return keep_partial(self.video_only)
+        except OSError as error:
+            logger.warning("Could not move %s: %s", self.video_only, error)
+        return self.video_only
+
     def close(self) -> None:
-        self._finish()
+        try:
+            self._finish()
+        except BaseException:
+            self._save_partial()
+            raise
         self._playlist_dirty = True
 
     def _finish(self) -> None:
         self.growing.close()
         if self.growing.error:
-            _unlink(self.video_only)
             raise RuntimeError(f"mux failed: {self.growing.error!r}") from self.growing.error
         cmd = [self.ffmpeg, "-y", "-loglevel", "error", "-hide_banner", "-nostdin"]
         rotate = ["-display_rotation", f"{self.rotation:g}"] if self.rotation else []
@@ -429,11 +462,7 @@ class LiveMuxer:
             logger.warning(f"could not keep the subtitles; the video is written without them: {why}")
             r = mux(([], []))
         if r.returncode != 0:
-            kept = self.dst.with_name(self.dst.stem + ".unfinished.mp4")
-            try:
-                self.video_only.replace(kept)
-            except OSError:
-                kept = self.video_only
+            kept = self._save_partial()
             raise RuntimeError(f"ffmpeg mux failed ({r.returncode}); the restored video is kept as {kept}: "
                                f"{r.stderr.decode(errors='replace')[-2000:]}")
         if os.environ.get("KUKKIRI_KEEP_PART") != "1":
@@ -459,9 +488,14 @@ class LiveMuxer:
     def failure(self) -> str | None:
         return f"mux failed: {self.growing.error!r}" if self.growing.error else None
 
-    def kill(self, resumable: bool = False) -> None:
-        self.growing.close(stopping=True, resumable=resumable)
-        _unlink(self.video_only)
+    def kill(self, resumable: bool = False, *, discard: bool = False) -> None:
+        try:
+            self.growing.close(stopping=True, resumable=resumable)
+        finally:
+            if discard:
+                _unlink(self.video_only)
+            else:
+                self._save_partial()
 
 
 if __name__ == "__main__":
