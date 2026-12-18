@@ -112,7 +112,7 @@ def _patch_fits(args: list[str]) -> bool:
 
 MODELS = ALL_MODELS
 
-_PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, ([\d.]+) min left)?(?:, (\d+) fps)?")
+_PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, ([\d.]+) min left)?(?:, (\d+) fps)?(?:, elapsed \d+:\d{2}:\d{2})?")
 _LOG_NOISE_RE = re.compile(
     r"INVALID INDEX|Unable to load package|^nanobind:|^- (leaked|\.\.\. skipped)"
     r"|rf-detr - (Using a different number of positional encodings|Using patch size|Checkpoint has \d+ classes)"
@@ -129,8 +129,8 @@ def split_progress(line: str) -> list[str]:
     return [line[:m.end()], rest] if rest else [line]
 
 
-COLS = ["File", "", "Section", "Status", "Progress", "Speed", "Time left"]
-_TRIM, _SECTION, _STATUS, _PROGRESS, _SPEED, _ETA = range(1, 7)
+COLS = ["File", "", "Section", "Status", "Progress", "Speed", "Elapsed", "Time left"]
+_TRIM, _SECTION, _STATUS, _PROGRESS, _SPEED, _ELAPSED, _ETA = range(1, 8)
 
 THEMES = {
     "light": dict(bg="#f6eedd", card="#fbf6ea", text="#221d1a", muted="#6b6056", rule="#e2d5bc", accent="#d8394f", code="#ede2ca", bar="#f08a96"),
@@ -212,6 +212,11 @@ class Job:
 def _clock(seconds: float) -> str:
     s = int(round(seconds))
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def _hms(seconds: float) -> str:
+    s = max(0, int(seconds))
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"
 
 
 def _section_text(job: Job) -> str:
@@ -944,6 +949,11 @@ class MainWindow(QMainWindow):
             box.currentIndexChanged.connect(lambda _i: self._update_limits_label())
         self.meter_label = QLabel()
         self.statusBar().addPermanentWidget(self.meter_label)
+        self._began, self._paused_at = None, None
+        self._elapsed_log_at = 0
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.timeout.connect(self._update_elapsed)
+        self._elapsed_timer.start(1000)
         self._timer = QTimer(self)
         self._timer.timeout.connect(lambda: self.meter_label.setText(self.meters.text()))
         self._timer.start(2000)
@@ -1351,6 +1361,22 @@ class MainWindow(QMainWindow):
         self._status_key = key
         self.statusBar().showMessage(tr(key))
 
+    def _elapsed_seconds(self) -> float:
+        if self._began is None:
+            return 0.0
+        end = self._paused_at if self._paused_at is not None else time.monotonic()
+        return max(0.0, end - self._began)
+
+    def _update_elapsed(self) -> None:
+        if self.current is None or self._began is None:
+            return
+        seconds = self._elapsed_seconds()
+        duration = _hms(seconds)
+        self.table.item(self.current, _ELAPSED).setText(duration)
+        if int(seconds) - self._elapsed_log_at >= 120:
+            self._log_full(f"Elapsed: {duration}")
+            self._elapsed_log_at = int(seconds)
+
     def _log_full(self, line: str) -> None:
         if _LOG_NOISE_RE.search(line):
             return
@@ -1636,7 +1662,7 @@ class MainWindow(QMainWindow):
             self.jobs.append(job)
             r = self.table.rowCount()
             self.table.insertRow(r)
-            for c, text in enumerate([path.name, "", _section_text(job), tr(job.status), "", "", ""]):
+            for c, text in enumerate([path.name, "", _section_text(job), tr(job.status), "", "", "", ""]):
                 self.table.setItem(r, c, QTableWidgetItem(text))
             self._trim_button(r, job)
             bar = QProgressBar()
@@ -1748,7 +1774,7 @@ class MainWindow(QMainWindow):
                 self.current -= 1
 
     def _set(self, row: int, status: str | None = None, pct: float | None = None, eta: str | None = None,
-             speed: str | None = None, **status_args) -> None:
+             speed: str | None = None, elapsed: str | None = None, **status_args) -> None:
         if status is not None:
             job = self.jobs[row]
             job.status, job.status_args = status, status_args or None
@@ -1763,6 +1789,8 @@ class MainWindow(QMainWindow):
             self.table.item(row, _ETA).setText(eta)
         if speed is not None:
             self.table.item(row, _SPEED).setText(speed)
+        if elapsed is not None:
+            self.table.item(row, _ELAPSED).setText(elapsed)
 
 
     def _start_queue(self) -> None:
@@ -1774,7 +1802,7 @@ class MainWindow(QMainWindow):
                 return
         for i, j in enumerate(self.jobs):
             if j.status not in ("Waiting", "Stopped", "Done"):
-                self._set(i, "Waiting", 0, "", "")
+                self._set(i, "Waiting", 0, "", "", elapsed="")
         self.run_btn.setEnabled(False)
         self.cancelled = False
         self._ran = False
@@ -1852,8 +1880,10 @@ class MainWindow(QMainWindow):
         self._log_full(f"--- {job.src.name} -> {job.output}")
         self._log_full("$ kukkiri " + " ".join(args[2:] if args[:2] == ["-m", "kukkiri"] else args))
         self.log.appendPlainText(f"--- {job.src.name} -> {job.output}")
-        self._set(self.current, "Starting", 0, "", "")
+        self._set(self.current, "Starting", 0, "", "", elapsed="")
         self._began, self._paused_at = time.monotonic(), None
+        self._elapsed_log_at = 0
+        self._update_elapsed()
         self.cancel_btn.setEnabled(True)
         self.pause_btn.setEnabled(True)
         self.proc.start(os.environ.get("KUKKIRI_WORKER_PYTHON", sys.executable), args)
@@ -1897,6 +1927,10 @@ class MainWindow(QMainWindow):
                 self.log.appendPlainText(line)
 
     def _finished(self, code: int, _status) -> None:
+        duration = _hms(self._elapsed_seconds())
+        self._log_full(f"Elapsed: {duration}")
+        self.log.appendPlainText(tr("Elapsed: {time}", time=duration))
+        self._began, self._paused_at = None, None
         self.pause_btn.blockSignals(True)
         self.pause_btn.setChecked(False)
         self.pause_btn.setText(tr("Pause"))
@@ -1908,20 +1942,19 @@ class MainWindow(QMainWindow):
         self._log_full(f"(exit code {code}{f' = 0x{code & 0xFFFFFFFF:08X}' if code < 0 or code > 255 else ''})")
         self._end_watch(row, done=(code == 0 or self._done) and not (self.cancelled and not self._done))
         if self.cancelled and not self._done:
-            self._set(row, "Stopped", 0, "", "")
+            self._set(row, "Stopped", 0, "", "", elapsed=duration)
             if job.output and job.output.exists():
                 job.output.unlink()
             _remove_partial(job.output)
         elif code == 0 or self._done:
-            s = int(round(time.monotonic() - self._began))
-            self._set(row, "Done", 100, tr("took {time}", time=f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"), "")
+            self._set(row, "Done", 100, "", "", elapsed=duration)
         elif code == 2:
             reason = self._skip_reason.split("(")[0].strip() or "nothing to restore"
-            self._set(row, "Skipped: {reason}", 0, "", "", reason=tr(reason))
+            self._set(row, "Skipped: {reason}", 0, "", "", elapsed=duration, reason=tr(reason))
         else:
-            self._set(row, "Failed (exit {code}), see log", None, "", "", code=code)
             if code != BUSY_EXIT:
                 _remove_partial(job.output)
+            self._set(row, "Failed (exit {code}), see log", None, "", "", elapsed=duration, code=code)
         self.proc = None
         self._next()
 
@@ -1953,9 +1986,10 @@ class MainWindow(QMainWindow):
         self._log_full("paused" if on else "resumed")
         if on:
             self._paused_at = time.monotonic()
-        elif getattr(self, "_paused_at", None) is not None:
+        elif self._paused_at is not None:
             self._began += time.monotonic() - self._paused_at
             self._paused_at = None
+        self._update_elapsed()
         if self.current is not None and on:
             self._set(self.current, "Paused")
 

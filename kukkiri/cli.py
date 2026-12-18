@@ -616,6 +616,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                   section: tuple | None = None) -> int:
     import time
 
+    task_started = time.monotonic()
     print(_input_line(Path(original or src), Path(dst)) + (f", section {section[0]:g} s + {section[1] or 'to the end'}"
                                                           if section else ""), file=sys.stderr)
 
@@ -636,7 +637,9 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
         fps = f", {(ev.frames_done - seen[0][1]) / dt:.0f} fps" if ev.stage == "remaster" and dt > 2 else ""
         if ev.stage != "preparing" and not first:
             first.append(now)
-        print(f"\r{ev.stage}: {ev.pct:5.1f}%{eta}{fps}   ", end="", file=sys.stderr, flush=True)
+        elapsed = int(now - task_started)
+        duration = f"{elapsed // 3600}:{elapsed // 60 % 60:02d}:{elapsed % 60:02d}"
+        print(f"\r{ev.stage}: {ev.pct:5.1f}%{eta}{fps}, elapsed {duration}   ", end="", file=sys.stderr, flush=True)
 
     from kukkiri.remaster import RemasterConfig
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Elapsed: {time}": ("경과 시간: {time}", "已用时间：{time}", "已用時間：{time}"),
+    "Elapsed": ("경과 시간", "已用时间", "已用時間"),
     "Add videos": ("동영상 추가", "添加视频", "新增影片"),
     "Add folder": ("폴더 추가", "添加文件夹", "新增資料夾"),
     "Remove": ("제거", "移除", "移除"),
@@ -178,7 +180,6 @@ _STRINGS = {
     "Progress": ("진행률", "进度", "進度"),
     "Speed": ("속도", "速度", "速度"),
     "Time left": ("남은 시간", "剩余时间", "剩餘時間"),
-    "took {time}": ("{time} 걸림", "用时 {time}", "用時 {time}"),
     "{n} min": ("{n}분", "{n} 分钟", "{n} 分鐘"),
     "Resource use": ("리소스 사용", "资源占用", "資源占用"),
     "Still being tested. If kukkiri runs out of memory, set these back to their defaults.": (
