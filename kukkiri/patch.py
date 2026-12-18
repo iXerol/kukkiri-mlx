@@ -288,7 +288,8 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
     except BaseException as e:
         for p in procs:
             p.kill()
-        mux.kill()
+        # Frames composited with a mismatched patch are invalid.
+        mux.kill(discard=isinstance(e, PatchMismatch))
         if isinstance(e, OSError) and procs and procs[0].wait() != 0:
             raise FFmpegError(f"could not lay the patch over {original.name}: {_tail(errs[0])}") from e
         raise

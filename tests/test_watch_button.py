@@ -96,3 +96,18 @@ def test_the_menu_opens_with_another_player_or_shows_the_file(window, monkeypatc
     assert window.watch_btn.menu().toolTipsVisible() and "VLC" in open_with.toolTip()
     window._watch(None, "open")
     assert len(window.opened) == 2
+
+
+def test_stopped_worker_keeps_partial_video_after_watch_cleanup(window, monkeypatch):
+    import time
+
+    window.current = 0
+    window.cancelled = True
+    window._done = False
+    window._began, window._paused_at = time.monotonic(), None
+    monkeypatch.setattr(window, "_set", lambda *args, **kwargs: None)
+    monkeypatch.setattr(window, "_next", lambda: None)
+    window.part.write_bytes(b"restored frames")
+    window._finished(15, None)
+    window._clean_leftovers()
+    assert window.part.with_name("out.unfinished.mp4").read_bytes() == b"restored frames"
