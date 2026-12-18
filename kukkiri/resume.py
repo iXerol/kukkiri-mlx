@@ -112,16 +112,22 @@ class Checkpoint:
         from kukkiri.detector import Detection
 
         path = self.root / f"detect-{fi}.npz"
+        result = []
         if path.exists():
             with np.load(path, allow_pickle=False) as data:
                 flags, rows = json.loads(data["meta"].item())
-                if len(rows) != len(batch):
+                if len(flags) != len(rows):
                     raise Explained("Frame batch changed. Start over with --restart.")
-                return flags, [[Detection(tuple(b), s, label, data[key] if key else None)
-                                for b, s, label, key in row] for row in rows]
-        if fi < self.start:
+                # A decoder failure can end a batch early on either run.
+                # Keep the saved prefix and only detect newly available frames.
+                result = [[Detection(tuple(b), s, label, data[key] if key else None)
+                           for b, s, label, key in row] for row in rows[:len(batch)]]
+                if len(result) == len(batch):
+                    return flags[:len(batch)], result
+                cuts = flags + cuts[len(result):]
+        if fi + len(result) < self.start:
             raise Explained("Missing saved detections. Start over with --restart.")
-        result = detect()
+        result.extend(detect(batch[len(result):]))
         masks, rows = {}, []
         for dets in result:
             row = []
