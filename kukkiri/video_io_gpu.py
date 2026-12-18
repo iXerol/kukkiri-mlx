@@ -51,29 +51,6 @@ def _run_reencode(cmd: list[str], vcodec_at: int) -> subprocess.CompletedProcess
     return run
 
 
-def repair_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> Path:
-    out = Path(out_dir) / "source_repaired.mp4"
-    streams = subprocess.run(
-        [tool("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name", "-of", "csv=p=0",
-         str(video)],
-        capture_output=True, text=True,
-    )
-    audio_ok = streams.returncode == 0 and all(a in MUXABLE_AUDIO for a in streams.stdout.split())
-    cmd = [ffmpeg, "-v", "error", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
-    at = len(cmd)
-    from kukkiri.video_io import frame_rate_mode
-
-    cmd += ["-pix_fmt", "yuv420p", *frame_rate_mode(ffmpeg, "cfr")]
-    cmd += ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k"]
-    cmd += ["-movflags", "+faststart", str(out)]
-    t = time.time()
-    run = _run_reencode(cmd, at)
-    if run.returncode != 0 or not out.exists():
-        raise FFmpegError(f"could not repair {Path(video).name} ({run.returncode}): {run.stderr[-500:]}")
-    logger.info(f"{Path(video).name}: repaired copy in {time.time() - t:.0f} s")
-    return out
-
-
 def _field_coded(video: Path) -> bool:
     try:
         run = subprocess.run(
@@ -105,13 +82,19 @@ def _unshown_lead(video: Path) -> int:
 
 def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only_check: bool = False) -> Path | None:
     streams = subprocess.run(
-        [tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name:stream=codec_type,codec_name,pix_fmt", "-of",
+        [tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name:stream=codec_type,codec_name,pix_fmt,width,height", "-of",
          "json", str(video)],
         capture_output=True, text=True,
     )
     if streams.returncode != 0:
         raise FFmpegError(f"ffprobe could not read {Path(video).name} ({streams.returncode}): {streams.stderr[-500:]}")
     j = json.loads(streams.stdout)
+    first = next((st for st in j.get("streams", []) if st.get("codec_type") == "video"), None)
+    if not first or not first.get("codec_name") or not first.get("width") or not first.get("height"):
+        detail = streams.stderr.strip()
+        raise FFmpegError(f"ffprobe found no usable video stream in {Path(video).name}" + (f": {detail[-500:]}" if detail else ""))
+    if streams.stderr.strip():
+        logger.warning("ffprobe reported errors for %s: %s", Path(video).name, streams.stderr.strip()[-500:])
     codecs = {}
     for st in j.get("streams", []):
         codecs.setdefault(st.get("codec_type"), st.get("codec_name"))
@@ -140,7 +123,7 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     out = Path(out_dir) / "source_readable.mp4"
     from kukkiri.video_io import frame_rate_mode
 
-    vcodec = ["-c:v", "copy"] if video_ok else ["-pix_fmt", "yuv420p", *frame_rate_mode(ffmpeg, "cfr")]
+    vcodec = ["-c:v", "copy"] if video_ok else ["-pix_fmt", "yuv420p", *frame_rate_mode(ffmpeg, "passthrough")]
     acodec = ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k"]
     cmd = [ffmpeg, "-v", "error", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
     at = len(cmd)

@@ -370,3 +370,22 @@ def test_a_part_in_passes_reports_every_pass(tmp_path, monkeypatch):
     (tmp_path / "job.json").write_text(json.dumps(meta))
     split.run_parts(tmp_path, [0], tmp_path)
     assert [(m["done"], m.get("early", False)) for m in sent if "done" in m] == [(150, True), (500, True), (925, False)]
+
+
+def test_repaired_job_is_preserved_without_retry(tmp_path, monkeypatch):
+    import json
+
+    from kukkiri import device, split
+    from kukkiri.errors import Explained
+
+    monkeypatch.setattr(device, "nvidia", lambda: True)
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+    src, dst = tmp_path / "src.mp4", tmp_path / "out.mp4"
+    src.touch()
+    job = job_dir(dst)
+    job.mkdir()
+    marker = job / "job.json"
+    marker.write_text(json.dumps({"repaired": True}))
+    with pytest.raises(Explained, match="repaired copy"):
+        split.remaster_split(src, dst, tmp_path, config=RemasterConfig(), gpus=[0])
+    assert marker.exists()

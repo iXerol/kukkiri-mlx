@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from kukkiri import video_io_gpu
-from kukkiri.video_io_gpu import gpu_readable_source, repair_source
+from kukkiri.video_io_gpu import gpu_readable_source
 
 
 def _format(path: Path) -> str:
@@ -79,9 +79,13 @@ def test_mkv_remux_keeps_every_audio_track(tmp_path):
     assert _audio_codecs(gpu_readable_source(_two_audio_mkv(tmp_path / "two_audio.mkv"), tmp_path)) == ["aac", "aac"]
 
 
-def test_repaired_copy_is_mp4_with_every_audio_track(tmp_path):
-    out = repair_source(_two_audio_mkv(tmp_path / "two_audio.mkv"), tmp_path)
-    assert "mp4" in _format(out).split(",") and _audio_codecs(out) == ["aac", "aac"]
+def test_ffprobe_errors_stop_before_conversion(tmp_path, monkeypatch):
+    from kukkiri.errors import FFmpegError
+
+    result = subprocess.CompletedProcess([], 0, stdout="{}", stderr="invalid header")
+    monkeypatch.setattr(video_io_gpu.subprocess, "run", lambda *a, **kw: result)
+    with pytest.raises(FFmpegError, match="invalid header"):
+        gpu_readable_source(tmp_path / "bad.mp4", tmp_path)
 
 
 def _probe_result(stdout: str):
@@ -183,3 +187,13 @@ def test_only_the_start_of_the_file_is_looked_at(tmp_path, monkeypatch):
     cut = _cut(tmp_path, "4.5", gop=150)
     monkeypatch.setattr(video_io_gpu, "LEAD_PACKETS", 20)
     assert video_io_gpu._unshown_lead(cut) == 20
+
+
+def test_audio_only_source_stops_before_conversion(tmp_path):
+    from kukkiri.errors import FFmpegError
+
+    src = tmp_path / "audio.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.1", str(src)], check=True)
+    with pytest.raises(FFmpegError, match="no usable video"):
+        gpu_readable_source(src, tmp_path)
+    assert not (tmp_path / "source_readable.mp4").exists()

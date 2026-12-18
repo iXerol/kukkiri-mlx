@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 from kukkiri.errors import FFmpegError, SourceTruncated
 from kukkiri.tools import tool
-from kukkiri.video_io import FROM_BGR, TO_BGR, frame_rate_mode, probe
+from kukkiri.video_io import FROM_BGR, TO_BGR, frame_rate_mode, packet_times, probe
 from kukkiri.video_io_gpu import VBR_PEAK, SharedFrameStore
 
 TAIL_S = 3.0
@@ -46,11 +46,11 @@ class FfmpegFrameStore(SharedFrameStore):
         info = probe(video)
         self.video, self.ffmpeg, self.stride, self.device, self.batch = video, ffmpeg, stride, "cpu", batch
         self._src_hw = self.hw = (info["height"], info["width"])
-        self._expected, self._src_fps = info["nb_frames"], info["fps"]
-        total = info["nb_frames"] or round(info["fps"] * info["duration"])
+        self._expected, self._src_fps = info["nb_frames"], info["fps"] or info.get("avg_fps") or 0.0
+        total = self._expected or len(packet_times(video)) or round(self._src_fps * info["video_duration"])
         self._first, self._end = -(-start // stride) * stride, end
         self.n = len(range(self._first, total if end is None else end, stride))
-        self.fps = info["fps"] / stride
+        self.fps = self._src_fps / stride
         self.scale_to = None if scale_to is None or tuple(scale_to) == self.hw else tuple(scale_to)
         if self.scale_to is not None:
             self.hw = self.scale_to
@@ -91,7 +91,9 @@ class FfmpegFrameStore(SharedFrameStore):
                 raise FFmpegError(f"no frames could be read from {self.video.name} ({rc}): {why}")
             lost = self._expected - got
             if (rc or why) and lost > 0 and not (lost <= 2 and _lost_at_end(self.video, lost, self._src_fps)):
-                raise SourceTruncated(got, self._expected, self._src_fps)
+                raise SourceTruncated(got, self._expected, self._src_fps, why.strip())
+            if rc:
+                raise FFmpegError(f"ffmpeg decoder ended ({rc}): {why}")
         finally:
             if p.poll() is None:
                 p.kill()

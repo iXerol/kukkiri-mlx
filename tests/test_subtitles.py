@@ -343,27 +343,6 @@ def test_a_split_restore_hands_the_subtitles_to_its_mux(tmp_path, monkeypatch):
     assert seen["subtitles"] == src
 
 
-def test_a_restore_from_a_repaired_copy_keeps_the_subtitles_of_the_file_as_given(tmp_path, monkeypatch):
-    from kukkiri import remaster as rm
-    from kukkiri import video_io_gpu
-    from kukkiri.errors import SourceTruncated
-
-    plain = _plain(tmp_path / "plain.mp4", 1)
-    source = _source(tmp_path, plain, image=False)
-    calls = []
-
-    def once(src, dst, weights, **kw):
-        calls.append((Path(src), kw))
-        if len(calls) == 1:
-            raise SourceTruncated(10, 25, 25.0)
-        return "done"
-
-    monkeypatch.setattr(rm, "_remaster_once", once)
-    monkeypatch.setattr(video_io_gpu, "repair_source", lambda src, work, ffmpeg="ffmpeg": plain)
-    assert rm.remaster(source, tmp_path / "o.mp4", tmp_path, subtitles=source) == "done"
-    assert calls[1][0] == plain and calls[1][1]["subtitles"] == source
-
-
 def _restore_args(**kw):
     from types import SimpleNamespace
 

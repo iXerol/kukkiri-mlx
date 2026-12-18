@@ -805,29 +805,8 @@ def _passes_after_oom(restore, live_dir=None):
 
 
 def remaster(src: str | Path, dst: str | Path, weights_dir: str | Path, **kwargs) -> RemasterResult:
-    try:
-        return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
-    except SourceTruncated as e:
-        logger.warning(f"{e}: retrying from a repaired copy")
-        expected, fps = e.expected, e.fps
-    from kukkiri.video_io import probe
-    from kukkiri.video_io_gpu import repair_source
-
-    work = Path(tempfile.mkdtemp(prefix="repair_", dir=str(kwargs["scratch"]) if kwargs.get("scratch") else None))
-    try:
-        repaired = repair_source(Path(src), work, ffmpeg=kwargs.get("ffmpeg", "ffmpeg"))
-        got = int(probe(repaired).get("nb_frames") or 0)
-        if got < expected - max(2, round(fps)):
-            raise SourceTruncated(got, expected, fps)
-        if kwargs.get("patch"):
-            logger.warning("no patch file is written for a damaged video: it is restored from a repaired copy")
-        again = {**kwargs, "original": kwargs.get("original") or src, "patch": None}
-        r = _passes_after_oom(lambda: _remaster_once(repaired, dst, weights_dir, **again), kwargs.get("live_dir"))
-        if kwargs.get("patch"):
-            _drop_stale_patch(kwargs["patch"])
-        return r
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    kwargs.setdefault("config", RemasterConfig())
+    return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
 
 
 def _patch_refusal(src: Path, cfg: RemasterConfig, copy: bool, section: bool, ffmpeg: str = "ffmpeg") -> str | None:
