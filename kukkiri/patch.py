@@ -146,26 +146,20 @@ class PatchWriter:
             raise FFmpegError(self._errors()) from None
         self.n += times
 
-    def close(self) -> None:
+    def finish_encoding(self) -> None:
         try:
             self._p.stdin.close()
         except OSError:
             pass
-        meta = self._coded.with_name(self.path.name + ".txt.part")
+        if self._p.wait() != 0:
+            raise FFmpegError(self._errors())
+
+    def close(self) -> None:
         try:
-            if self._p.wait() != 0:
-                raise FFmpegError(self._errors())
-            tag = json.dumps({"format": FORMAT, "version": VERSION, **self.meta, "frames": self.frames}, separators=(",", ":"))
-            meta.write_text(_ffmetadata({PATCH_TAG: tag}), encoding="utf-8")
-            r = subprocess.run([self.ffmpeg, "-y", "-loglevel", "error", "-nostdin", "-i", str(self._coded), "-f", "ffmetadata",
-                                "-i", str(meta), "-map", "0", "-c", "copy", "-map_metadata", "1", "-f", "matroska",
-                                str(self._part)], capture_output=True, encoding="utf-8", errors="replace")
-            if r.returncode != 0:
-                raise FFmpegError(f"the patch could not be finished ({r.returncode}): {r.stderr[-1000:]}")
-            self._part.replace(self.path)
+            self.finish_encoding()
+            mux_patch(self.path, self.meta, self.frames, self.ffmpeg, ["-i", str(self._coded)])
         finally:
-            for p in (self._coded, meta, self._part):
-                p.unlink(missing_ok=True)
+            self._coded.unlink(missing_ok=True)
 
     def _errors(self) -> str:
         rc = self._p.wait()
@@ -176,6 +170,23 @@ class PatchWriter:
         self._p.kill()
         self._p.wait()
         for p in (self._part, self._coded):
+            p.unlink(missing_ok=True)
+
+
+def mux_patch(path, metadata, frames, ffmpeg, inputs):
+    meta = path.with_name(path.name + ".txt.part")
+    part = path.with_name(path.name + ".part")
+    try:
+        tag = json.dumps({"format": FORMAT, "version": VERSION, **metadata, "frames": frames}, separators=(",", ":"))
+        meta.write_text(_ffmetadata({PATCH_TAG: tag}), encoding="utf-8")
+        r = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-nostdin", *inputs, "-f", "ffmetadata",
+                            "-i", str(meta), "-map", "0", "-c", "copy", "-map_metadata", "1", "-f", "matroska",
+                            str(part)], capture_output=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            raise FFmpegError(f"the patch could not be finished ({r.returncode}): {r.stderr[-1000:]}")
+        part.replace(path)
+    finally:
+        for p in (meta, part):
             p.unlink(missing_ok=True)
 
 

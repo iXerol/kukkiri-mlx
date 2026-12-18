@@ -618,22 +618,25 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
                 break
             cuts, prev_hist = _cut_flags(batch, prev_hist, cut_tv)
             if vr:
-                from kukkiri.vr import detect_eyes
-
                 source_w[0] = batch[0].shape[1]
+
+            def detect():
                 token = limits.begin()
                 try:
                     with device.gpu_lock():
-                        per_frame = detect_eyes(detector, batch, batch_size=32, fisheye=fisheye)
+                        if vr:
+                            from kukkiri.vr import detect_eyes
+
+                            return detect_eyes(detector, batch, batch_size=32, fisheye=fisheye)
+                        return detector.detect_frames(batch, batch_size=32)
                 finally:
                     limits.end(token)
+
+            checkpoint = getattr(source, "checkpoint", None)
+            if checkpoint:
+                cuts, per_frame = checkpoint.detect(fi, batch, cuts, detect)
             else:
-                token = limits.begin()
-                try:
-                    with device.gpu_lock():
-                        per_frame = detector.detect_frames(batch, batch_size=32)
-                finally:
-                    limits.end(token)
+                per_frame = detect()
             for frame, cut, dets in zip(batch, cuts, per_frame):
                 dets = [d for d in dets if d.label in (MOSAIC_LABEL, FACE_LABEL)]
                 if fi >= len(source.pending):
@@ -899,8 +902,19 @@ def sweep_stale_work(root: Path | None = None) -> None:
 
 
 def _remaster_once(*args, **kwargs) -> RemasterResult:
+    cfg = kwargs.get("config")
+    restart = kwargs.pop("restart", False)
+    resume_source = kwargs.pop("resume_source", None)
+    section = kwargs.pop("resume_section", None)
     before = set(_HELD)
     try:
+        if cfg and cfg.ltx and device.pick() is Device.MPS and not kwargs.get("part") and not kwargs.get("original"):
+            from kukkiri.resume import session
+
+            src, dst, weights = args
+            with session(Path(dst), Path(resume_source or src), cfg, kwargs.get("threshold"), Path(weights),
+                         kwargs.get("patch"), section, restart) as checkpoint:
+                return _restore_once(*args, **kwargs, checkpoint=checkpoint)
         return _restore_once(*args, **kwargs)
     finally:
         for work in set(_HELD) - before:
@@ -924,9 +938,10 @@ def _restore_once(
     part: bool = False,
     subtitles: str | Path | None = None,
     patch: str | Path | None = None,
+    checkpoint=None,
 ) -> RemasterResult:
     _reset_auto_env()
-    from kukkiri.mux import LiveMuxer, fragment_idr_period, output_comment
+    from kukkiri.mux import FRAGMENT_S, LiveMuxer, fragment_idr_period, output_comment
     from kukkiri.geometry import CLIP
     from kukkiri.streaming import (
         CANVAS_SIZE,
@@ -1078,17 +1093,28 @@ def _restore_once(
             )
         except Exception as e:
             logger.warning(f"the GPU video encoder did not open, encoding with ffmpeg on the CPU (slower): {e}")
-    if writer is None:
+    if writer is None and not checkpoint:
         writer = FfmpegVideoWriter(frames.hw[1], frames.hw[0], fps, qp, mux.stdin, max_bitrate=cap, idr_period=idr_period,
                                    ffmpeg=ffmpeg, codec=cfg.codec)
-    patcher = None
+    patcher = patch_options = None
+    patch_failed: list[str] = []
     if patch:
         from kukkiri.patch import FFMPEG_READER, GPU_READER, PatchWriter, identity, pack_repeats
 
-        patcher = PatchWriter(Path(patch), frames.hw[1], frames.hw[0], fps, {
+        patch_options = dict(path=Path(patch), width=frames.hw[1], height=frames.hw[0], fps=fps, meta={
             **made_with(cfg, weights_dir), "source": identity(src), "fps": fps, "stride": stride, "repeats": pack_repeats(repeats),
             "reader": FFMPEG_READER if isinstance(frames, FfmpegFrameStore) else GPU_READER}, ffmpeg=ffmpeg)
-    done = 0
+        if not checkpoint:
+            patcher = PatchWriter(**patch_options)
+    resumed = checkpoint.start if checkpoint else 0
+    if checkpoint:
+        from kukkiri.resume import SegmentWriter
+
+        video = dict(width=frames.hw[1], height=frames.hw[0], fps=fps, qp=qp, max_bitrate=cap, ffmpeg=ffmpeg, codec=cfg.codec)
+        writer = SegmentWriter(checkpoint, mux.stdin, max(1, round(FRAGMENT_S * fps)), video, patch_options, patch_failed)
+        if patch_options:
+            patcher = writer
+    done = resumed
     span = [0.0, 100.0]
     last = [0.0]
     first = [0.0]
@@ -1100,33 +1126,45 @@ def _restore_once(
 
     def sink(fi, f):
         nonlocal done
-        for _ in range(repeats[fi] if repeats and fi < len(repeats) else 1):
-            writer.write(f)
+        times = repeats[fi] if repeats and fi < len(repeats) else 1
+        if checkpoint:
+            writer.write_frame(f, times)
+        else:
+            for _ in range(times):
+                writer.write(f)
         done += 1
         now = time.time()
-        if done == 1:
+        if done == resumed + 1:
             first[0] = now
         if now - last[0] > 2:
             last[0] = now
             publish_live()
             if progress and n_frames:
-                eta = _eta_s(done, n_frames, now - first[0])
+                eta = _eta_s(done - resumed, n_frames - resumed, now - first[0])
                 pct = span[0] + (span[1] - span[0]) * done / n_frames
                 progress(ProgressEvent(pct, "remaster", done, n_frames, eta))
-
-    patch_failed: list[str] = []
 
     def layer_sink(fi, layer):
         if patch_failed:
             return
+        if checkpoint:
+            writer.begin()
         try:
-            patcher.write(layer, repeats[fi] if repeats and fi < len(repeats) else 1)
+            write = patcher.write_layer if checkpoint else patcher.write
+            write(layer, repeats[fi] if repeats and fi < len(repeats) else 1)
         except (OSError, FFmpegError) as e:
             patch_failed.append(str(e))
-            patcher.abort()
+            if checkpoint:
+                patcher.abort_layer()
+            else:
+                patcher.abort()
 
     source = producer = None
     try:
+        if checkpoint:
+            writer.replay()
+            if progress and resumed and n_frames:
+                progress(ProgressEvent(100 * resumed / n_frames, "remaster", resumed, n_frames))
         if detector and detector.trt and not hasattr(detector, "_trt_ctx"):
             detector._trt_init()
         pstats = {"n_frames": 0, "n_detections": 0, "n_tracks": 0, "tracks": []}
@@ -1134,7 +1172,7 @@ def _restore_once(
         if cfg.full_frame:
             from kukkiri import full_frame
 
-            pstats["n_frames"] = full_frame.restore(frames, ltx, sink)
+            pstats["n_frames"] = full_frame.restore(frames, ltx, sink, checkpoint=checkpoint)
             touched, source, producer = range(pstats["n_frames"]), None, None
         elif getattr(restorer, "make_ltx", None) is not None:
             from kukkiri import staged
@@ -1220,6 +1258,7 @@ def _restore_once(
                 health.set_progress("warming LTX up (the first run compiles)")
                 restorer.ltx.warm(CLIP)
             source = JobSource(len(frames), maxsize=256)
+            source.checkpoint = checkpoint
             producer = threading.Thread(
                 target=_produce_jobs, args=(detector, frames, source, gap, min_length, pstats, cfg.cut_tv, cfg.vr,
                                             fisheye), daemon=True
@@ -1234,7 +1273,12 @@ def _restore_once(
             raise pstats["error"]
         if n_frames and pstats["n_frames"] < n_frames - max(2, round(fps)):
             raise SourceTruncated(pstats["n_frames"], n_frames, fps)
-        writer.close()
+        if checkpoint:
+            if done != pstats["n_frames"]:
+                raise Explained("Frame count changed during recovery. Start over with --restart.")
+            writer.commit()
+        else:
+            writer.close()
         _uncap(capped)
     except BaseException as e:
         logger.error(
@@ -1250,7 +1294,7 @@ def _restore_once(
         if producer is not None:
             producer.join(timeout=30)
         writer.abort()
-        if patcher and not patch_failed:
+        if patcher and not patch_failed and not checkpoint:
             patcher.abort()
         why = mux.failure()
         mux.kill()
@@ -1276,9 +1320,14 @@ def _restore_once(
     if progress:
         progress(ProgressEvent(99.0, "remux", n_frames, n_frames, 5.0))
     try:
+        if checkpoint:
+            # Keep the destination free until the final remux succeeds, even on SIGKILL.
+            mux.dst = checkpoint.root / ("final" + dst.suffix)
         mux.close()
+        if checkpoint:
+            mux.dst.replace(dst)
     except BaseException:
-        if patcher and not patch_failed:
+        if patcher and not patch_failed and not checkpoint:
             patcher.abort()
         raise
     patch_written = _finish_patch(patcher, patch_failed, int(info.get("nb_frames") or 0), stride) if patcher else ""

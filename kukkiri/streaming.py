@@ -305,9 +305,15 @@ class JobSource:
         self.frontier = 0
         self.n_jobs = 0
         self.aborted = False
+        self.checkpoint = None
+        self.replayed = set()
 
     def put(self, job: tuple) -> None:
         _, tr, sp, _ = job
+        if self.checkpoint and sp[-1] < self.checkpoint.start:
+            self.replayed.update(sp)
+            self.n_jobs += 1
+            return
         with self.lock:
             for fi in sp:
                 self.pending[fi] += 1
@@ -381,6 +387,8 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     ahead = AlphasAhead(frame_hw)
     touched: set[int] = set()
     nxt = 0
+    checkpoint = getattr(source, "checkpoint", None)
+    resumed = checkpoint.start if checkpoint else 0
 
     import time as _time
 
@@ -410,10 +418,11 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw,
                                         layer, ahead):
                 touched.add(nxt)
-            if layer_sink:
+            if layer_sink and nxt >= resumed:
                 layer_sink(nxt, layer)
             t1 = _time.time()
-            sink(nxt, f)
+            if nxt >= resumed:
+                sink(nxt, f)
             tstats["blend"] += t1 - t0
             tstats["sink"] += _time.time() - t1
             tstats["frames"] += 1
@@ -555,6 +564,12 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     def large(tr, sp) -> bool:
         return routes_to_ltx(tr, sp, restorer.ltx_min_size, frame_hw[0])
 
+    def cached(tr, sp, cc, kind, compute):
+        if not checkpoint:
+            return compute()
+        layout = (kind, cc.rects, cc.pads, cc.sizes, cc.eye)
+        return checkpoint.restore(tr.track_id, sp[0], sp[-1], layout, compute)
+
     def run_group(group) -> None:
         _bcc = (
             build_clip_canvas_gpu
@@ -572,7 +587,10 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             token = limits.begin()
             try:
                 with gpu_lock():
-                    if hasattr(restorer, "restore_canvases"):
+                    if checkpoint:
+                        res = [cached(group[k][1], group[k][2], ccs[k], "small",
+                                      lambda k=k: restorer.restore_canvas(ccs[k].crops)) for k in small]
+                    elif hasattr(restorer, "restore_canvases"):
                         res = restorer.restore_canvases([ccs[k].crops for k in small])
                     else:
                         res = [restorer.restore_canvas(ccs[k].crops) for k in small]
@@ -591,11 +609,11 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             ahead.put(tr, sp, wts, ccs[k])
             if getattr(ltx, "needs_pixels", True) and not getattr(tr, "fisheye", None):
                 lead = lead_canvas(prev, ccs[k], frames, ltx.canvas) if prev else None
-                outs[k] = ltx.restore_clip(tr, sp, ccs[k], lead)
+                outs[k] = cached(tr, sp, ccs[k], "ltx", lambda: ltx.restore_clip(tr, sp, ccs[k], lead))
                 if wts.get(sp[-1], 1.0) < 1.0:
                     leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(ccs[k], outs[k])
             else:
-                outs[k] = ltx.restore_clip(tr, sp, ccs[k])
+                outs[k] = cached(tr, sp, ccs[k], "fish", lambda: ltx.restore_clip(tr, sp, ccs[k]))
         for k in small:
             leads.pop((group[k][1].track_id, group[k][2][0]), None)
         tstats["groups"][len(group)] = tstats["groups"].get(len(group), 0) + 1
@@ -671,4 +689,6 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     ahead.close()
     if os.environ.get("KUKKIRI_TIMING"):
         print("tail timing", {k: (round(v, 2) if isinstance(v, float) else v) for k, v in tstats.items()}, flush=True)
+    if checkpoint:
+        touched.update(source.replayed)
     return touched
