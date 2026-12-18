@@ -103,14 +103,22 @@ def probe(video: Path) -> dict:
         raise FFmpegError(f"ffprobe could not read {Path(video).name}: {proc.stderr.strip()[-300:]}")
     j = json.loads(proc.stdout, strict=False)
     s, f = j["streams"][0], j.get("format", {})
-    num, den = s["r_frame_rate"].split("/")
+
+    def rate(key):
+        try:
+            return max(0.0, float(Fraction(s.get(key) or "0")))
+        except (ValueError, ZeroDivisionError):
+            return 0.0
+
     return {
         "width": int(s["width"]),
         "height": int(s["height"]),
-        "fps": float(num) / float(den),
+        "fps": rate("r_frame_rate"),
+        "avg_fps": rate("avg_frame_rate"),
         "nb_frames": int(s.get("nb_frames") or 0),
         "duration": float(f.get("duration") or 0.0),
         "video_duration": float(s.get("duration") or f.get("duration") or 0.0),
+        "stream_duration": float(s.get("duration") or 0.0),
         "bit_rate": int(s.get("bit_rate") or f.get("bit_rate") or 0),
         "sar": _pixel_shape(s.get("sample_aspect_ratio", "")),
         "rotation": next((float(d["rotation"]) for d in s.get("side_data_list", []) if "rotation" in d), 0.0),
@@ -122,10 +130,7 @@ STANDARD_FPS = (24000 / 1001, 24.0, 25.0, 30000 / 1001, 30.0, 48.0, 50.0, 60000 
 
 
 def _cadence_fps(video: Path) -> float | None:
-    try:
-        pts = np.unique(_packet_times(video))
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        return None
+    pts = np.unique(packet_times(video))
     if len(pts) < 2 or pts[-1] <= pts[0]:
         return None
     rate = (len(pts) - 1) / (pts[-1] - pts[0])
@@ -134,10 +139,7 @@ def _cadence_fps(video: Path) -> float | None:
 
 
 def _dense_fps(video: Path) -> float | None:
-    try:
-        pts = np.unique(_packet_times(video))
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        return None
+    pts = np.unique(packet_times(video))
     if len(pts) <= 10:
         return None
     rate = float(np.percentile(10 / (pts[10:] - pts[:-10]), 90))
@@ -149,40 +151,77 @@ def plausible_fps(declared: float, n_frames: int, duration: float, video: Path |
     if not (declared and n_frames and duration):
         return declared
     avg = n_frames / duration
-    if 1.1 * declared > avg and declared <= 1.5 * avg:
+    if abs(declared - avg) <= 0.02 * avg:
         return declared
-    if declared < avg:
-        cadence = _cadence_fps(video) if video is not None else None
-        if cadence is None or abs(cadence - avg) > 0.02 * avg:
+    cadence = _cadence_fps(video) if video is not None else None
+    if cadence is not None:
+        # A long final hold lowers the average even for a steady sequence of pictures.
+        if abs(cadence - declared) <= 0.001 * declared:
             return declared
-        near = min(STANDARD_FPS, key=lambda r: abs(r - cadence))
-        return near if n_frames * abs(1 / near - 1 / cadence) <= 0.1 else cadence
+        if abs(cadence - avg) <= 0.02 * avg:
+            near = min(STANDARD_FPS, key=lambda r: abs(r - cadence))
+            return near if n_frames * abs(1 / near - 1 / cadence) <= 0.1 else cadence
+    if declared <= 1.5 * avg:
+        return declared
     near = min(STANDARD_FPS, key=lambda r: abs(r - avg))
     return near if abs(near - avg) <= 0.01 * avg else avg
 
 
 @functools.lru_cache(maxsize=4)
-def _packet_times(video: Path) -> tuple[float, ...]:
+def _read_times(video: Path, size: int, mtime_ns: int) -> tuple[float, ...]:
+    # Include file state in the cache key when a source is replaced between runs.
     proc = subprocess.run(
         [tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
          str(video)],
         capture_output=True, text=True, check=True,
     )
-    return tuple(np.sort([float(t) for t in proc.stdout.split() if t not in ("", "N/A")]))
+    values = (line.partition(",")[0] for line in proc.stdout.splitlines())
+    return tuple(sorted(float(t) for t in values if t and t != "N/A"))
 
 
-def frame_repeats(video: Path, fps: float, n_frames: int, duration: float, stride: int = 1) -> list[int] | None:
+def _packet_times(video: Path) -> tuple[float, ...]:
+    stat = video.stat()
+    return _read_times(video, stat.st_size, stat.st_mtime_ns)
+
+
+def packet_times(video: Path) -> tuple[float, ...]:
+    try:
+        return _packet_times(video)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return ()
+
+
+def uniform_spacing(video: Path, fps: float) -> bool:
+    pts = packet_times(video)
+    return len(pts) > 1 and bool(np.all(np.abs(np.diff(pts) * fps - 1) < 0.1))
+
+
+def frame_repeats(video: Path, fps: float, n_frames: int, duration: float, stride: int = 1,
+                  source_fps: float | None = None) -> list[int] | None:
     kept = -(-n_frames // stride)
-    if not (fps and n_frames and duration) or abs(kept - duration * fps) <= fps / 2:
+    resample = source_fps is not None and abs(source_fps / stride - fps) > 1e-6
+    if not fps:
         return None
-    pts = np.array(_packet_times(video))
-    if len(pts) != n_frames:
+    pts = np.asarray(packet_times(video))
+    if len(pts) and (not n_frames or len(pts) == n_frames):
+        pts = pts[::stride]
+        kept = len(pts)
+    elif resample and kept:
+        pts = np.arange(kept) * (stride / source_fps)
+    else:
         return None
-    pts = pts[::stride]
     slots = np.floor((pts - pts[0]) * fps + 0.5 + 2e-6 * fps).astype(np.int64)
-    if slots[-1] + 1 > 2 * kept and fps * stride > 1.05 * STANDARD_FPS[-1]:
+    if slots[-1] + 1 > 2 * kept and fps * stride > 1.05 * STANDARD_FPS[-1] and (
+        not duration or abs(slots[-1] + 1 - duration * fps) > fps / 2
+    ):
         return None
-    repeats = np.diff(slots, append=slots[-1] + 1)
+    # The last picture may be held beyond the last PTS. Only use video stream
+    # duration here, since the container can include a longer audio track.
+    end = math.floor((duration + 2e-6) * fps + 0.5) if duration else slots[-1] + 1
+    if end < slots[-1] or end <= 0:
+        end = slots[-1] + 1
+    np.minimum(slots, end - 1, out=slots)
+    repeats = np.diff(slots, append=end)
     return None if (repeats == 1).all() else repeats.tolist()
 
 

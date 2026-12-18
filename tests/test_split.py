@@ -251,7 +251,10 @@ def test_a_resumed_job_writes_the_same_live_set_again(tmp_path, monkeypatch):
         (finished / f"part{i:03d}.json").write_text(json.dumps({
             "output_bytes": part.stat().st_size, "frames": b - a, "width": 320, "height": 240, "frames_touched": 0,
             "n_tracks": 0, "n_clips": 0, "source_bitrate": 0, "tracks": []}))
-    (finished / "job.json").write_text(json.dumps({
+    from kukkiri.remaster import frame_schedule
+    from kukkiri.video_io import probe
+    timing, _ = frame_schedule(src, probe(src), cfg)
+    (finished / "job.json").write_text(json.dumps({"timing": timing,
         "identity": _identity(src, cfg, None, tmp_path), "readable": str(src), "parts": bounds, "repaired": False}))
 
     def run() -> dict:
@@ -259,6 +262,16 @@ def test_a_resumed_job_writes_the_same_live_set_again(tmp_path, monkeypatch):
         split.remaster_split(src, dst, tmp_path, config=cfg, gpus=[None], live_dir=tmp_path / "live")
         return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (tmp_path / "live").iterdir() if p.is_file()}
 
+    from kukkiri.errors import Explained
+    shutil.copytree(finished, job_dir(dst))
+    marker = job_dir(dst) / "job.json"
+    saved = json.loads(marker.read_text())
+    saved["timing"]["fps"] = 30
+    marker.write_text(json.dumps(saved))
+    with pytest.raises(Explained, match="incompatible video timing"):
+        split.remaster_split(src, dst, tmp_path, config=cfg, gpus=[None])
+    assert split.part_path(job_dir(dst), 0, "h264").exists()
+    shutil.rmtree(job_dir(dst))
     first = run()
     assert run() == first and "init.mp4" in first
     playlist = (tmp_path / "live" / "index.m3u8").read_text()
@@ -353,7 +366,7 @@ def test_a_part_in_passes_reports_every_pass(tmp_path, monkeypatch):
     monkeypatch.setattr(remaster, "_remaster_once", restore)
     cfg = json.loads(json.dumps(remaster.asdict(remaster.RemasterConfig(ltx=True))))
     meta = {"identity": {"config": cfg, "threshold": None}, "parts": [[0, 1000]], "stride": 1, "fps": 30.0,
-            "readable": "in.mp4", "cap_source": "in.mp4"}
+            "readable": "in.mp4", "cap_source": "in.mp4", "timing": {"fps": 30.0}}
     (tmp_path / "job.json").write_text(json.dumps(meta))
     split.run_parts(tmp_path, [0], tmp_path)
     assert [(m["done"], m.get("early", False)) for m in sent if "done" in m] == [(150, True), (500, True), (925, False)]
