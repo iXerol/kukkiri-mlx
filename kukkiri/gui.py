@@ -13,7 +13,7 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon
 from kukkiri.cli import LTX_MIN_SIZE_PCT, LTX_MIN_VRAM_GB, VIDEO_EXTS, _seconds, collect_videos
 from kukkiri.constants import DISCORD_INVITES, FORK_ISSUES_URL, FORK_REPO_URL, HF_REPO, PUBLIC_REPO
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
-from kukkiri.mux import partial_path
+from kukkiri.mux import keep_partial, partial_path
 from kukkiri.split import BUSY_EXIT, job_dir
 from kukkiri.timefmt import hms
 from kukkiri.weights import MODELS as ALL_MODELS
@@ -563,14 +563,6 @@ def _open_with(path: Path, window: int = 0) -> None:
             ole32.CoUninitialize()
 
     threading.Thread(target=dialog, daemon=True).start()
-
-
-def _remove_partial(output: Path | None) -> None:
-    if output:
-        try:
-            partial_path(output).unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def _installer_size() -> str:
@@ -1756,7 +1748,6 @@ class MainWindow(QMainWindow):
                 if held is not None:
                     try:
                         shutil.rmtree(job_dir(job.output), ignore_errors=True)
-                        _remove_partial(job.output)
                     finally:
                         _unlock(job_dir(job.output), held)
             self.table.removeRow(r)
@@ -1935,15 +1926,12 @@ class MainWindow(QMainWindow):
             self._set(row, "Stopped", 0, "", "", elapsed=duration)
             if job.output and job.output.exists():
                 job.output.unlink()
-            _remove_partial(job.output)
         elif code == 0 or self._done:
             self._set(row, "Done", 100, "", "", elapsed=duration)
         elif code == 2:
             reason = self._skip_reason.split("(")[0].strip() or "nothing to restore"
             self._set(row, "Skipped: {reason}", 0, "", "", elapsed=duration, reason=tr(reason))
         else:
-            if code != BUSY_EXIT:
-                _remove_partial(job.output)
             self._set(row, "Failed (exit {code}), see log", None, "", "", elapsed=duration, code=code)
         self.proc = None
         self._next()
@@ -2041,7 +2029,25 @@ class MainWindow(QMainWindow):
             return
         part = partial_path(job.output)
         playlist = playlist_path(part)
-        files = [part, playlist, playlist.with_name(playlist.name + ".tmp")]
+        files = [playlist, playlist.with_name(playlist.name + ".tmp")]
+        if done:
+            files.append(part)
+        elif part.exists():
+            # The worker can be terminated before its muxer archives the video.
+            from kukkiri.split import JobBusy, _lock, _unlock
+
+            try:
+                held = _lock(job_dir(job.output))
+                try:
+                    if part.stat().st_size:
+                        kept = keep_partial(part)
+                        self._log_full(f"Partial video saved to {kept}")
+                finally:
+                    _unlock(job_dir(job.output), held)
+            except JobBusy:
+                return
+            except OSError as error:
+                self._log_full(f"Could not move {part}: {error}")
         if done and id(job) in self._watched and index is not None and index.part == part and part.exists():
             self._leftovers += files
             try:

@@ -451,3 +451,20 @@ def test_a_stopped_live_set_is_left_open_while_a_player_reads_its_playlist(tmp_p
     mux._close_unfinished(Container(), tmp_path)
     assert playlist.read_text() == "#EXTM3U\nseg_00000.m4s\n"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["index.m3u8", "seg_00000.m4s"]
+
+
+def test_interrupted_restore_preserves_playable_video_and_previous_attempts(tmp_path):
+    src = _source(tmp_path / "src.mp4", 3, ["-c:a", "aac"])
+    dst = tmp_path / "o.mp4"
+    old = tmp_path / "o.mp4.part"
+    old.write_bytes(b"previous attempt")
+    m = LiveMuxer(src, dst, 25.0, 6.0)
+    m.stdin.write(_raw(src, tmp_path / "v.h264"))
+    m.kill()
+    assert (tmp_path / "o.unfinished.mp4").read_bytes() == b"previous attempt"
+    kept = tmp_path / "o.unfinished.2.mp4"
+    result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+                             "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(kept)],
+                            capture_output=True, text=True, check=True)
+    assert int(result.stdout.strip()) == 75
+    assert not dst.exists()

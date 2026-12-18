@@ -1293,7 +1293,13 @@ def _restore_once(
             source.abort()
         if producer is not None:
             producer.join(timeout=30)
-        writer.abort()
+        if isinstance(e, SourceTruncated) and isinstance(writer, FfmpegVideoWriter):
+            try:
+                writer.close()
+            except (FFmpegError, OSError) as error:
+                logger.warning("Could not flush the partial video: %s", error)
+        else:
+            writer.abort()
         if patcher and not patch_failed and not checkpoint:
             patcher.abort()
         why = mux.failure()
