@@ -138,21 +138,37 @@ class Checkpoint:
         return cuts, result
 
     def restore(self, track, first, last, layout, compute):
+        return self.restore_batch([(track, first, last, layout)], lambda missing: [compute()])[0]
+
+    def restore_batch(self, clips, compute):
+        """Run inference only for missing clips, preserving the caller's batch order."""
+        outputs = [None] * len(clips)
+        missing = []
+        paths = []
+        for i, (track, first, last, layout) in enumerate(clips):
+            key = hashlib.sha256(repr(layout).encode()).hexdigest()
+            path = self.root / f"clip-{last}-{track}-{first}-{key}.npy"
+            if path.exists():
+                outputs[i] = np.load(path, allow_pickle=False)
+            elif first < self.start:
+                raise Explained("Missing or incompatible overlap at the resume point. Start over with --restart.")
+            else:
+                missing.append(i)
+                paths.append(path)
+        if missing:
+            for i, path, out in zip(missing, paths, compute(missing), strict=True):
+                self._save_clip(path, clips[i][2], out)
+                outputs[i] = out
+        return outputs
+
+    def _save_clip(self, path, last, out):
         # Keep the unblended model output until the entire overlap is committed.
-        key = hashlib.sha256(repr(layout).encode()).hexdigest()
-        path = self.root / f"clip-{last}-{track}-{first}-{key}.npy"
-        if path.exists():
-            return np.load(path, allow_pickle=False)
-        if first < self.start:
-            raise Explained("Missing or incompatible overlap at the resume point. Start over with --restart.")
-        out = compute()
         tmp = path.with_suffix(".tmp")
         with tmp.open("wb") as f:
             np.save(f, out, allow_pickle=False)
         _fsync(tmp)
         tmp.replace(path)
         self.clips[path] = last
-        return out
 
 
 def _digest(path):
