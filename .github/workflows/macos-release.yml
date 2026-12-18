@@ -88,7 +88,7 @@ jobs:
           xcrun stapler validate "dist/Kukkiri MLX.app"
           spctl --assess --type execute --verbose "dist/Kukkiri MLX.app"
           codesign --verify --deep --strict "dist/Kukkiri MLX.app"
-          bash packaging/macos/smoke.sh
+          bash packaging/macos/smoke.sh --signed
       - name: Archive tested notarized app
         if: github.event_name == 'release'
         run: ditto -c -k --keepParent "dist/Kukkiri MLX.app" Kukkiri-MLX-macOS-arm64.zip

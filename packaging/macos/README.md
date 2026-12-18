@@ -45,6 +45,7 @@ gh secret set ASC_PRIVATE_KEY < /path/to/AuthKey.p8
 ```
 
 The workflow uses a temporary keychain on a fresh hosted runner and the built-in
-GitHub token to attach the release asset. The app uses the hardened runtime with no entitlement exceptions.
-The hosted smoke test checks the Qt UI and CLI without requiring a Metal GPU.
+GitHub token to attach the release asset. The Developer ID build uses the hardened
+runtime and grants the JIT entitlement to the app launcher and bundled Python worker.
+The hosted smoke test checks the Qt UI, CLI and oneDNN CPU execution when available.
 Test MLX inference separately on Apple Silicon before publishing.

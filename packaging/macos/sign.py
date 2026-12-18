@@ -4,6 +4,8 @@ import subprocess
 import sys
 
 app = Path("dist/Kukkiri MLX.app")
+worker = app / "Contents/Resources/bin/python3"
+entitlements = Path(__file__).with_name("jit.entitlements")
 identity = sys.argv[1]
 flags = ["codesign", "--force", "--sign", identity]
 if identity != "-":
@@ -11,7 +13,10 @@ if identity != "-":
 
 
 def sign(path):
-    subprocess.run([*flags, path], check=True)
+    command = flags.copy()
+    if identity != "-" and path in (app, worker):
+        command.extend(["--entitlements", entitlements])
+    subprocess.run([*command, path], check=True)
 
 
 for path in app.rglob("*"):

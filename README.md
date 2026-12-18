@@ -33,6 +33,8 @@ normally censored.
 
 This fork's packaged application is for Apple Silicon macOS. For Windows and Linux builds and instructions, see the
 [upstream kukkiri project](https://github.com/treehog2/kukkiri).
+Use macOS 26.2 or later for the packaged app's MLX features. Earlier macOS 26 releases
+may fail in MLX inference on M5 Macs ([MLX compatibility issue](https://github.com/ml-explore/mlx/issues/4525)).
 
 ### Mac (Apple Silicon, experimental)
 
