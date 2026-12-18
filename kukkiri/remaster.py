@@ -942,7 +942,7 @@ def _remaster_once(*args, **kwargs) -> RemasterResult:
     section = kwargs.pop("resume_section", None)
     before = set(_HELD)
     try:
-        if cfg and cfg.ltx and device.pick() is Device.MPS and not kwargs.get("part") and not kwargs.get("original"):
+        if cfg and device.pick() is Device.MPS and not kwargs.get("part") and not kwargs.get("original"):
             from kukkiri.resume import session
 
             src, dst, weights = args
