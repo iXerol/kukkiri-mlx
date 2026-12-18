@@ -648,6 +648,9 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     except BaseException as e:
         err.append(e)
         ahead.close(cancel=True)
+        stop_watch.set()
+        for th in threads:
+            th.join(timeout=30)
         raise
     while True:
         try:

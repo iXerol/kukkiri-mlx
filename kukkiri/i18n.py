@@ -273,11 +273,10 @@ _STRINGS = {
     "Cutting section": ("구간 자르는 중", "正在截取片段", "正在擷取片段"),
     "Cancelled": ("취소됨", "已取消", "已取消"),
     "Stopped": ("중지됨", "已停止", "已停止"),
-    "With kiyo-ltx on a GPU with less than 15 GB of memory (20 GB for videos above 1080p) the video is restored in "
-    "passes and written in the last one: Watch turns on near the end.": (
-        "메모리가 15GB 미만인 GPU(1080p를 넘는 동영상은 20GB 미만)에서 kiyo-ltx는 여러 단계로 복원하며 마지막 단계에서 동영상을 기록합니다. 보기 버튼은 거의 끝날 때 켜집니다.",
-        "在显存少于 15 GB（高于 1080p 的视频为 20 GB）的 GPU 上，kiyo-ltx 分多遍修复，并在最后一遍写入视频：观看按钮会在接近结束时才可用。",
-        "在顯示記憶體少於 15 GB（高於 1080p 的影片為 20 GB）的 GPU 上，kiyo-ltx 分多次修復，並在最後一次寫入影片：觀看按鈕會在接近結束時才可用。",
+    "With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.": (
+        "이 GPU에서 kiyo-ltx는 동영상을 단계별로 기록하므로 보기 버튼이 켜지기까지 시간이 걸릴 수 있습니다.",
+        "在这块 GPU 上，kiyo-ltx 分步写入视频，所以观看按钮可能要过一会儿才可用。",
+        "在這張 GPU 上，kiyo-ltx 分步寫入影片，所以觀看按鈕可能要過一會兒才可用。",
     ),
     "Watch": ("보기", "观看", "觀看"),
     "Play the video being restored while it is restored": (

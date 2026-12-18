@@ -60,6 +60,7 @@ def plan(src: Path, n_parts: int, fps: float, n_frames: int, cut_tv: float, stri
 
 JOB_SUFFIX = ".kukkiri-job"
 TRUNCATED_EXIT = 86
+PASSES_EXIT = 87
 
 
 def job_dir(dst: Path) -> Path:
@@ -86,21 +87,26 @@ def lock_path(job: Path) -> Path:
     return job.with_name(job.name + ".lock")
 
 
+def lock_file(f) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def _lock(job: Path):
     import errno
 
     job.parent.mkdir(parents=True, exist_ok=True)
     f = open(lock_path(job), "a+")
     try:
-        if os.name == "nt":
-            import msvcrt
-
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_file(f)
+        if os.name != "nt":
             try:
                 same = os.stat(lock_path(job)).st_ino == os.fstat(f.fileno()).st_ino
             except FileNotFoundError:
@@ -218,7 +224,7 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
 
     from kukkiri import health
     from kukkiri.errors import SourceTruncated
-    from kukkiri.remaster import RemasterConfig, _remaster_once
+    from kukkiri.remaster import RemasterConfig, _one_pass_out_of_memory, _remaster_once
 
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     meta = json.loads((job / "job.json").read_text())
@@ -228,23 +234,33 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
         if (job / f"part{i:03d}.json").exists():
             continue
 
-        def progress(ev, i=i):
-            if ev.stage == "remaster":
-                health.write_json({"part": i, "done": ev.frames_done})
+        a, b = meta["parts"][i]
+        want = len(range(-(-a // meta["stride"]) * meta["stride"], b, meta["stride"]))
+        passes = []
+
+        def progress(ev, i=i, want=want, passes=passes):
+            if ev.stage in ("detect", "ltx"):
+                passes[:] = [True]
+                health.write_json({"part": i, "done": int(want * ev.pct / 100), "early": True})
+            elif ev.stage == "remaster":
+                health.write_json({"part": i, "done": int(want * min(ev.pct, 100.0) / 100) if passes else ev.frames_done})
 
         health.forward = lambda line, i=i: health.write_json({"part": i, "health": f"part {i + 1} of {len(meta['parts'])}: {line}"})
 
-        a, b = meta["parts"][i]
         try:
             r = _remaster_once(meta["readable"], out, weights_dir, config=cfg, threshold=meta["identity"]["threshold"],
                                ffmpeg=ffmpeg, progress=progress, frame_range=(a, b), part=True,
                                original=meta["cap_source"])
-            want = len(range(-(-a // meta["stride"]) * meta["stride"], b, meta["stride"]))
             if r.frames != want and not _short_end_ok(r.frames, want, i, meta):
                 raise SourceTruncated(r.frames, want, meta["fps"])
         except SourceTruncated as e:
             print(f"part {i}: {e}", file=sys.stderr, flush=True)
             sys.exit(TRUNCATED_EXIT)
+        except Exception as e:
+            if not _one_pass_out_of_memory(e):
+                raise
+            print(f"part {i}: kiyo-ltx ran out of GPU memory in one pass: {e}", file=sys.stderr, flush=True)
+            sys.exit(PASSES_EXIT)
         _fsync(out)
         _write_json(job / f"part{i:03d}.json", r.to_dict())
         health.write_json({"part": i, "finished": True})
@@ -278,6 +294,10 @@ class JobBusy(RuntimeError):
 BUSY_EXIT = 4
 
 
+class _InPasses(Exception):
+    pass
+
+
 class _Truncated(Exception):
 
     def __init__(self, expected: int):
@@ -309,14 +329,23 @@ def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minut
         job.mkdir(exist_ok=True)
         if restart:
             _clear(job)
+        def once(repaired):
+            try:
+                return _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
+                                   section, repaired=repaired, subtitles=subtitles, live_dir=live_dir)
+            except _InPasses:
+                print("kiyo-ltx ran out of GPU memory in one pass: going on in passes", file=sys.stderr, flush=True)
+                os.environ["KUKKIRI_LTX_STAGED"] = "1"
+                os.environ.setdefault("KUKKIRI_LTX_RESIDENT_BLOCKS", "0")
+                return _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
+                                   section, repaired=repaired, subtitles=subtitles, live_dir=live_dir)
+
         try:
-            r = _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
-                            section, repaired=None, subtitles=subtitles, live_dir=live_dir)
+            r = once(None)
         except _Truncated as t:
             print("a part ended early (a damaged source): restoring again from a repaired copy", file=sys.stderr,
                   flush=True)
-            r = _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
-                            section, repaired=t.expected, subtitles=subtitles, live_dir=live_dir)
+            r = once(t.expected)
         shutil.rmtree(job, ignore_errors=True)
         return r
     except BaseException:
@@ -439,6 +468,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     stop = threading.Event()
     errors: list[str] = []
     truncated: list[int] = []
+    in_passes: list[int] = []
     progress_parts: dict[int, int] = {}
 
     def fail(msg: str) -> None:
@@ -473,7 +503,8 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                     if "health" in msg:
                         print(f"\n{name}: {msg['health']}", file=sys.stderr, flush=True)
                         continue
-                    started.set()
+                    if not msg.get("early"):
+                        started.set()
                     if msg.get("finished"):
                         done[msg["part"]] = n_out(*bounds[msg["part"]])
                         finished[msg["part"]].set()
@@ -482,6 +513,8 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                 p.wait()
             if p.returncode == TRUNCATED_EXIT:
                 truncated.append(g)
+            if p.returncode == PASSES_EXIT:
+                in_passes.append(g)
             if p.returncode != 0:
                 tail = log_path.read_text(errors="replace").splitlines()[-300:]
                 print(f"\n--- end of {log_path.name} ({name}) ---\n" + "\n".join(tail) + f"\n--- end of {log_path.name} ---",
@@ -543,6 +576,8 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                     if errors:
                         if truncated and repaired is None:
                             raise _Truncated(n_src)
+                        if in_passes and os.environ.get("KUKKIRI_LTX_STAGED") is None:
+                            raise _InPasses()
                         raise RuntimeError(errors[0])
                     want, r = None, None
                     if ended:

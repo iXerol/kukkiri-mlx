@@ -23,4 +23,4 @@ if "expandable_segments" in os.environ.get("PYTORCH_CUDA_ALLOC_CONF", "") + os.e
 if os.name == "nt" and "MIOPEN_DISABLE_CACHE" not in os.environ and _rocm_torch():
     os.environ["MIOPEN_DISABLE_CACHE"] = "1"
 
-__version__ = "0.0.0.dev0"
+__version__ = "0.1.2"

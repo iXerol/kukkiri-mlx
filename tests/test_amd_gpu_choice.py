@@ -39,6 +39,7 @@ def test_the_card_is_used_when_the_integrated_gpu_is_first(amd):
     ([IGPU, BIG, BIG], 1),
     ([{**CARD, "integrated": 1}, {**BIG, "integrated": 0}], 1),
     ([{**IGPU, "name": "AMD Radeon 780M Graphics"}, CARD], 1),
+    ([{**IGPU, "name": "AMD Radeon(TM) 8060S Graphics", "integrated": 0}, CARD], 1),
     ([{**IGPU, "integrated": 0}, {**CARD, "integrated": 0}], 1),
     ([CARD, IGPU], None),
     ([CARD, BIG], None),
@@ -131,6 +132,7 @@ def test_the_card_is_chosen_before_this_process_loads_pytorch(tmp_path):
         "    print('torch' in sys.modules, os.environ.get('HIP_VISIBLE_DEVICES'))\n"
         "    return 0\n"
         "cli._check = check\n"
+        "cli._mac_gpu_selection_problem = lambda args: None\n"
         "cli.main(['check'])\n"
     )
     env = {k: v for k, v in os.environ.items() if k not in (*device.GPU_CHOICE_VARS, "KUKKIRI_DEVICE")}

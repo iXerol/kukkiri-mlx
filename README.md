@@ -16,7 +16,7 @@ video, so a two-hour film needs no more memory than a two-minute clip.
 It also works the other way: [`kukkiri add-mosaic`](#add-mosaics) adds a block mosaic over the areas that are
 normally censored.
 
-> **kukkiri is in beta.** Please expect some issues and regular updates.
+> **Apple Silicon support is experimental.** Please report issues to this fork.
 
 [![original, mosaic and kukkiri side by side](docs/media/strawberry.webp)](docs/media/strawberry.mp4)
 
@@ -113,8 +113,7 @@ GPU decoder cannot read directly (AVI, WMV, MPEG-TS, ...) are converted to MP4 f
 
 Subtitles are kept. Image subtitles (e.g. Blu-ray) need an `.mkv` output: `-o restored.mkv`.
 
-The output can be played while it is written (`<name>.part`, renamed when done; in the app, **Watch** opens it in VLC,
-except with kiyo-ltx on GPUs under 15 GB, or under 20 GB for video above 1080p, which write the video only in their last pass).
+The output can be played while it is written (`<name>.part`, renamed when done; in the app, **Watch** opens it in VLC).
 
 | Option | |
 |---|---|

@@ -580,7 +580,7 @@ def _remove_partial(output: Path | None) -> None:
 def _installer_size() -> str:
     from kukkiri import update
 
-    return "2 GB" if update.amd_build() else "3.2 GB"
+    return "3 GB" if update.amd_build() else "3.2 GB"
 
 
 LTX_MIN_SIZE_HELP = ("Areas smaller than this share of the picture height are restored by kiyo, larger ones by "
@@ -601,7 +601,10 @@ class MainWindow(QMainWindow):
             QApplication.instance().setProperty("kukkiri_theme", True)
         self.resize(1040, 640)
         self.setAcceptDrops(True)
-        self.settings = QSettings("kukkiri", "kukkiri")
+        from kukkiri import portable
+
+        ini = portable.settings_file()
+        self.settings = QSettings(str(ini), QSettings.Format.IniFormat) if ini else QSettings("kukkiri", "kukkiri")
         set_language(self.settings.value("language", "") or system_language(QLocale.system().name()))
         self.jobs: list[Job] = []
         self.proc: QProcess | None = None
@@ -1268,7 +1271,9 @@ class MainWindow(QMainWindow):
             if how == "code":
                 ok = QProcess.startDetached(str(app / "pythonw.exe"), [str(app / "kukkiri-gui.pyw")], str(app))
             else:
-                ok = QProcess.startDetached(str(dest), [], str(dest.parent))
+                from kukkiri import portable
+
+                ok = QProcess.startDetached(str(dest), [f"/DIR={app}"] if portable.settings_file() else [], str(dest.parent))
             update.note(("staged; restarting through the launcher" if how == "code" else "checksum OK; starting the installer")
                         + ("" if (ok[0] if isinstance(ok, tuple) else ok) else ": Windows did not start it"))
             if not (ok[0] if isinstance(ok, tuple) else ok):
@@ -1999,8 +2004,7 @@ class MainWindow(QMainWindow):
         if gbs and limit:
             gbs = [min(gb, float(limit)) for gb in gbs]
         if is_ltx(version_of(self.model.currentData())) and gbs and min(gbs) < STAGED_LTX_BIG_GB:
-            tip += "\n" + tr("With kiyo-ltx on a GPU with less than 15 GB of memory (20 GB for videos above 1080p) the "
-                             "video is restored in passes and written in the last one: Watch turns on near the end.")
+            tip += "\n" + tr("With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.")
         if self.watch_btn.toolTip() != tip:
             self.watch_btn.setToolTip(tip)
 
@@ -2067,6 +2071,9 @@ class MainWindow(QMainWindow):
 
 
 def main() -> None:
+    from kukkiri import portable
+
+    portable.setup()
     if sys.platform == "win32":
         import ctypes
 

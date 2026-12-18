@@ -299,3 +299,61 @@ def test_a_job_resumed_with_another_detector_starts_over(tmp_path, monkeypatch, 
     with pytest.raises(Decided):
         split.remaster_split(src, dst, tmp_path, config=cfg, gpus=[None])
     assert part.exists() == kept
+
+
+def _passes(monkeypatch, staged: bool, minutes: float):
+    from types import SimpleNamespace
+
+    from kukkiri import cli, device, remaster, video_io
+
+    monkeypatch.delenv("KUKKIRI_SPLIT", raising=False)
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+    monkeypatch.setattr(remaster, "_ltx_staged", lambda big=False: staged)
+    monkeypatch.setattr(remaster, "_above_1080p", lambda info, cfg: False)
+    monkeypatch.setattr(video_io, "probe", lambda p: {"duration": minutes * 60})
+    return cli, SimpleNamespace(gpus=None, gpu=None, restart=False)
+
+
+@pytest.mark.parametrize("staged, minutes, parts", [(True, 44, False), (True, 45, True), (False, 14, False), (False, 15, True)])
+def test_long_videos_restore_in_parts(tmp_path, monkeypatch, staged, minutes, parts):
+    from kukkiri.remaster import RemasterConfig
+
+    cli, args = _passes(monkeypatch, staged, minutes)
+    got = cli._split_gpus(args, tmp_path / "in.mp4", tmp_path / "out.mp4", RemasterConfig(ltx=True))
+    assert got == ([None] if parts else None)
+
+
+def test_full_frame_in_passes_is_not_split(tmp_path, monkeypatch):
+    from kukkiri.remaster import RemasterConfig
+
+    cli, args = _passes(monkeypatch, True, 120)
+    cfg = RemasterConfig(ltx=True, full_frame=True)
+    assert cli._split_gpus(args, tmp_path / "in.mp4", tmp_path / "out.mp4", cfg) is None
+
+
+def test_a_part_in_passes_reports_every_pass(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from kukkiri import health, remaster, split
+
+    sent = []
+    monkeypatch.setattr(split, "_exit_with_parent", lambda: None)
+    monkeypatch.setattr(split, "_release_between_parts", lambda: None)
+    monkeypatch.setattr(health, "write_json", sent.append)
+    event = remaster.ProgressEvent
+
+    def restore(src, out, weights, *, progress, **_):
+        for ev in (event(0, "preparing"), event(15, "detect", 1000, 1000), event(50, "ltx", 3, 6), event(85, "preparing"),
+                   event(92.5, "remaster", 500, 1000)):
+            progress(ev)
+        out.write_bytes(b"x")
+        return SimpleNamespace(frames=1000, to_dict=lambda: {})
+
+    monkeypatch.setattr(remaster, "_remaster_once", restore)
+    cfg = json.loads(json.dumps(remaster.asdict(remaster.RemasterConfig(ltx=True))))
+    meta = {"identity": {"config": cfg, "threshold": None}, "parts": [[0, 1000]], "stride": 1, "fps": 30.0,
+            "readable": "in.mp4", "cap_source": "in.mp4"}
+    (tmp_path / "job.json").write_text(json.dumps(meta))
+    split.run_parts(tmp_path, [0], tmp_path)
+    assert [(m["done"], m.get("early", False)) for m in sent if "done" in m] == [(150, True), (500, True), (925, False)]
