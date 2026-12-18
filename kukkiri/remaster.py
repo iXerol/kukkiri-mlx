@@ -546,7 +546,10 @@ def _produce_jobs(detector, frames, source, gap: int, min_length: int, stats: di
             except queue.Empty:
                 pass
         th.join()
-        source.close(stats["n_frames"])
+        if getattr(source, "checkpoint", None) and "error" in stats:
+            source.close(source.frontier)
+        else:
+            source.close(stats["n_frames"])
 
 
 def _track_span(tr) -> tuple[int, int, float]:
@@ -621,15 +624,15 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
             if vr:
                 source_w[0] = batch[0].shape[1]
 
-            def detect():
+            def detect(images):
                 token = limits.begin()
                 try:
                     with device.gpu_lock():
                         if vr:
                             from kukkiri.vr import detect_eyes
 
-                            return detect_eyes(detector, batch, batch_size=32, fisheye=fisheye)
-                        return detector.detect_frames(batch, batch_size=32)
+                            return detect_eyes(detector, images, batch_size=32, fisheye=fisheye)
+                        return detector.detect_frames(images, batch_size=32)
                 finally:
                     limits.end(token)
 
@@ -637,7 +640,7 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
             if checkpoint:
                 cuts, per_frame = checkpoint.detect(fi, batch, cuts, detect)
             else:
-                per_frame = detect()
+                per_frame = detect(batch)
             for frame, cut, dets in zip(batch, cuts, per_frame):
                 dets = [d for d in dets if d.label in (MOSAIC_LABEL, FACE_LABEL)]
                 if fi >= len(source.pending):
@@ -658,7 +661,10 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
                             source.put(job)
                 source.advance(min([em.next_start(tr) for tr in tk.active] + [fi + 1]))
                 fi += 1
-        close(tk.finish())
+        # A failed read is not EOF. Closing active tracks would commit a
+        # truncated clip whose overlap cannot be replayed on a longer read.
+        if not (getattr(source, "checkpoint", None) and "error" in stats):
+            close(tk.finish())
     finally:
         stats["n_frames"] = fi
 
