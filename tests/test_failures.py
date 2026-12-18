@@ -195,6 +195,17 @@ def test_gpu_and_memory_failures_are_explained_in_plain_words():
     assert _explain(ValueError("something else")) is None
 
 
+def test_metal_interactivity_failure_has_its_own_explanation():
+    from kukkiri.cli import _explain
+
+    error = RuntimeError("[METAL] Command buffer execution failed: Impacting Interactivity "
+                         "(0000000e:kIOGPUCommandBufferCallbackErrorImpactingInteractivity).")
+    message = _explain(error)
+    assert "macOS interrupted GPU processing" in message
+    assert "Try again after other GPU-intensive tasks have finished" in message
+    assert _explain(RuntimeError("[METAL] Command buffer execution failed: Page Fault")) is None
+
+
 def test_health_lines_are_never_read_as_progress(capsys):
     import pytest
 
