@@ -89,6 +89,17 @@ class Checkpoint:
         if self.start:
             logger.warning("Resuming after %d source frames from %s. Rebuilding the stream and tracks.", self.start, root)
 
+    def check_timing(self, timing):
+        path = self.root / "timing.json"
+        if path.exists():
+            if json.loads(path.read_text()) == timing:
+                return
+        elif not self.parts and not self.clips and not any(self.root.glob("detect-*.npz")):
+            _write_json(path, timing)
+            return
+        raise Explained("Saved progress has missing or incompatible video timing. "
+                        "Choose another output or use --restart to discard it.")
+
     def prune(self):
         for path, last in list(self.clips.items()):
             if last < self.end:

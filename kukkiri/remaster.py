@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import json
 import logging
@@ -695,11 +696,20 @@ def _uneven(video: Path, fps: float, n_frames: int, duration: float) -> bool:
 
 
 def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | None = None) -> tuple[float, int]:
-    from kukkiri.video_io import STANDARD_FPS, _cadence_fps, _dense_fps, plausible_fps
+    from kukkiri.video_io import STANDARD_FPS, _cadence_fps, _dense_fps, packet_times, plausible_fps, uniform_spacing
 
-    fps = float(info.get("fps") or 30.0)
+    nominal = float(info.get("fps") or 0.0)
+    average = float(info.get("avg_fps") or 0.0)
+    fps = nominal or average
     n_frames = int(info.get("nb_frames") or 0)
     duration = float(info.get("video_duration") or 0)
+    if not n_frames and video is not None:
+        n_frames = len(packet_times(video))
+        if not n_frames and average:
+            fps = average
+    if not duration and video is not None:
+        fps = _cadence_fps(video) or average or fps
+    fps = fps or (n_frames / duration if n_frames and duration else 30.0)
     real = plausible_fps(fps, n_frames, duration, video)
     if real != fps and video is not None and _cadence_fps(video) is None:
         own = fps if fps <= 1.05 * STANDARD_FPS[-1] else _dense_fps(video)
@@ -712,11 +722,35 @@ def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | N
         logger.warning(f"{name}: declares {fps:.3f} fps but holds {n_frames} frames over {hms(duration)}: "
                        f"stamping at {real:.3f}")
         fps = real
-    max_fps = cfg.max_fps if cfg.max_fps is not None else (30.0 if cfg.ltx else 0.0)
-    stride = 1
-    while max_fps and fps / stride > max_fps * 1.05:
-        stride += 1
+    limit = output_rate(fps, 1, cfg)
+    ratio = fps / limit
+    nearest = max(1, round(ratio))
+    stride = nearest if abs(ratio - nearest) <= 0.002 * nearest else max(1, int(ratio))
+    # A global stride would discard distinct frames in slower sections of VFR video.
+    if stride > 1 and video is not None and not uniform_spacing(video, fps):
+        stride = 1
     return fps, stride
+
+
+def output_rate(source_fps: float, stride: int, cfg: RemasterConfig) -> float:
+    limit = cfg.max_fps if cfg.max_fps is not None else (30.0 if cfg.ltx else 0.0)
+    sampled = source_fps / stride
+    return min(sampled, limit) if limit else sampled
+
+
+def frame_schedule(video: Path, info: dict, cfg: RemasterConfig):
+    from kukkiri.video_io import frame_repeats, packet_times
+
+    source_fps, stride = stream_rate(info, cfg, video.name, video)
+    fps = output_rate(source_fps, stride, cfg)
+    count = int(info.get("nb_frames") or len(packet_times(video)))
+    duration = float(info.get("stream_duration") or 0)
+    repeats = frame_repeats(video, fps, count, duration, stride, source_fps)
+    # Checkpoints address sampled frames. A different mapping would silently
+    # replay the saved bytes at the wrong speed or with different source frames.
+    digest = hashlib.sha256(json.dumps(repeats, separators=(",", ":")).encode()).hexdigest() if repeats else None
+    timing = dict(source_fps=source_fps, fps=fps, stride=stride, frames=count, repeats=digest)
+    return timing, repeats
 
 
 def _eta_s(done: int, n_frames: int, since_first_s: float) -> float | None:
@@ -939,6 +973,7 @@ def _restore_once(
     subtitles: str | Path | None = None,
     patch: str | Path | None = None,
     checkpoint=None,
+    expected_timing=None,
 ) -> RemasterResult:
     _reset_auto_env()
     from kukkiri.mux import FRAGMENT_S, LiveMuxer, fragment_idr_period, output_comment
@@ -948,7 +983,7 @@ def _restore_once(
         JobSource,
         restore_stream,
     )
-    from kukkiri.video_io import frame_repeats, plausible_fps, probe
+    from kukkiri.video_io import probe
     from kukkiri.video_io_gpu import (
         GpuVideoWriter,
         SharedFrameStore,
@@ -972,8 +1007,13 @@ def _restore_once(
     info = probe(readable)
     input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
     src = readable
-    fps, stride = stream_rate(info, cfg, src.name, src)
-    n_frames = int(info.get("nb_frames") or 0)
+    timing, repeats = frame_schedule(src, info, cfg)
+    if checkpoint:
+        checkpoint.check_timing(timing)
+    if expected_timing is not None and expected_timing != timing:
+        raise Explained("The worker read different video timing. Check the source before resuming.")
+    source_fps, fps, stride = timing["source_fps"], timing["fps"], timing["stride"]
+    n_frames = timing["frames"]
     height = int(info.get("height") or 0)
     window = max(CLIP, min_length - 1) + gap + 32
     if cfg.ltx and device.pick() is Device.MPS:
@@ -1012,7 +1052,7 @@ def _restore_once(
         _kiyo_small_gpu(cfg)
         detector, restorer = _load_models(weights_dir, cfg, threshold, batch, _above_1080p(info, cfg))
     logger.info(
-        f"remaster {src.name}: {n_frames} frames @ {fps:.3f} fps, {height}p, thr {threshold}, batch {batch}"
+        f"remaster {src.name}: {n_frames} frames @ {source_fps:.3f} fps, {height}p, thr {threshold}, batch {batch}"
     )
     width = int(info.get("width") or 0)
     if not cfg.vr and not cfg.full_frame and height >= 960 and width == 2 * height:
@@ -1024,9 +1064,9 @@ def _restore_once(
     scale_to = None if cfg.vr else _output_size(height, int(info.get("width") or 0), cfg.max_pixels)
     if patch and scale_to:
         patch = _no_patch(patch, "it is restored at a smaller size than its own")
-    if stride > 1:
-        logger.info(f"{fps:.3f} fps source: restoring 1 frame in {stride} ({fps / stride:.3f} fps out)")
-        fps, n_frames = fps / stride, -(-n_frames // stride)
+    if fps != source_fps:
+        logger.info(f"{source_fps:.3f} fps source: restoring 1 frame in {stride} ({fps:.3f} fps out)")
+    n_frames = -(-n_frames // stride)
     rng = {"start": frame_range[0], "end": frame_range[1]} if frame_range else {}
     capped = None
     try:
@@ -1052,12 +1092,7 @@ def _restore_once(
             raise
         logger.warning(f"{src.name}: GPU decoder cannot open the source: {' | '.join(str(e).strip().splitlines()[:3])}")
         raise SourceTruncated(0, n_frames, fps) from e
-    n_all = n_frames
     n_frames = len(frames) if frame_range else n_frames or len(frames)
-    try:
-        repeats = frame_repeats(src, fps, int(info.get("nb_frames") or 0), float(info.get("duration") or 0), stride)
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        repeats = None
     if repeats and frame_range:
         repeats = repeats[-(-frame_range[0] // stride) : -(-frame_range[1] // stride)]
     n_out = sum(repeats) if repeats else n_frames
@@ -1124,9 +1159,17 @@ def _restore_once(
             for path in mux.new_files():
                 on_live_file(path)
 
+    def output_copies(fi):
+        if repeats and fi < len(repeats):
+            return repeats[fi]
+        if fps < source_fps / stride:
+            ratio = fps * stride / source_fps
+            return int((fi + 1) * ratio + 0.5) - int(fi * ratio + 0.5)
+        return 1
+
     def sink(fi, f):
         nonlocal done
-        times = repeats[fi] if repeats and fi < len(repeats) else 1
+        times = output_copies(fi)
         if checkpoint:
             writer.write_frame(f, times)
         else:
@@ -1151,7 +1194,7 @@ def _restore_once(
             writer.begin()
         try:
             write = patcher.write_layer if checkpoint else patcher.write
-            write(layer, repeats[fi] if repeats and fi < len(repeats) else 1)
+            write(layer, output_copies(fi))
         except (OSError, FFmpegError) as e:
             patch_failed.append(str(e))
             if checkpoint:

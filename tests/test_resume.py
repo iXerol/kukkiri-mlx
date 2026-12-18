@@ -126,3 +126,18 @@ def test_full_frame_model_failure_preserves_lead_and_blend(tmp_path):
     reference = []
     restore(frames, model, lambda i, f: reference.append(f))
     assert torch.equal(torch.stack(out), torch.stack(reference))
+
+
+def test_recovery_checks_the_entire_frame_schedule_before_replay(tmp_path):
+    cp = resume.Checkpoint(tmp_path)
+    timing = dict(source_fps=62.5, fps=30, stride=2, frames=500, repeats="original")
+    cp.check_timing(timing)
+    cp.check_timing(timing)
+    for change in (dict(fps=31.25), dict(stride=3), dict(repeats="different")):
+        with pytest.raises(Explained, match="incompatible video timing"):
+            cp.check_timing({**timing, **change})
+    (tmp_path / "timing.json").unlink()
+    cp.restore(1, 0, 3, (), lambda: np.zeros(4, np.uint8))
+    with pytest.raises(Explained, match="missing"):
+        cp.check_timing(timing)
+    assert cp.clips

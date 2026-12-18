@@ -250,7 +250,7 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
         try:
             r = _remaster_once(meta["readable"], out, weights_dir, config=cfg, threshold=meta["identity"]["threshold"],
                                ffmpeg=ffmpeg, progress=progress, frame_range=(a, b), part=True,
-                               original=meta["cap_source"])
+                               original=meta["cap_source"], expected_timing=meta["timing"])
             if r.frames != want and not _short_end_ok(r.frames, want, i, meta):
                 raise SourceTruncated(r.frames, want, meta["fps"])
         except SourceTruncated as e:
@@ -366,8 +366,8 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
 
     from kukkiri.device import nvidia
     from kukkiri.mux import LiveMuxer, output_comment
-    from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, made_with, remaster, stream_rate
-    from kukkiri.video_io import frame_repeats, probe
+    from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, frame_schedule, made_with, remaster
+    from kukkiri.video_io import probe
     from kukkiri.video_io_gpu import gpu_readable_source, repair_source
 
     if not nvidia():
@@ -410,7 +410,11 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             base = repair_source(base, job, ffmpeg=ffmpeg)
         readable = Path(gpu_readable_source(base, job, ffmpeg=ffmpeg)).resolve()
     info = probe(readable)
-    fps, stride = stream_rate(info, cfg, given.name, readable)
+    timing, repeats = frame_schedule(readable, info, cfg)
+    if meta is not None and meta.get("timing") != timing:
+        raise Explained("Saved parts have missing or incompatible video timing. "
+                        "Choose another output or use --restart to discard them.")
+    fps, fps_out, stride = timing["source_fps"], timing["fps"], timing["stride"]
     n_src = int(info.get("nb_frames") or 0)
     if repaired is not None and n_src < repaired - max(2, round(fps)):
         from kukkiri.errors import SourceTruncated
@@ -430,12 +434,10 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     elif meta["readable"] != str(readable):
         meta["readable"] = str(readable)
     meta["cap_source"] = str((job / "section.mp4").resolve()) if section is not None else str(given.resolve())
-    meta["fps"], meta["stride"] = fps, stride
+    meta["fps"], meta["stride"], meta["timing"] = fps, stride, timing
     _write_json(meta_path, meta)
     bounds = meta["parts"]
     _check_disk(dst, given, job)
-    fps_out = fps / stride
-    repeats = frame_repeats(readable, fps_out, n_src, float(info.get("duration") or 0), stride)
 
     def n_kept(a: int, b: int) -> int:
         return len(range(-(-a // stride) * stride, b, stride))
