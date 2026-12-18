@@ -105,16 +105,42 @@ def test_an_uneven_rate_is_placed_by_its_timestamps_not_stamped_at_the_average(t
     assert repeats is not None and abs(sum(repeats) - 15 * 60) <= 3
 
 
-def test_an_uneven_rate_keeps_its_timing_when_1_frame_in_2_is_restored(tmp_path):
-    from kukkiri.remaster import RemasterConfig, stream_rate
+def test_an_uneven_rate_keeps_distinct_frames_in_slow_sections(tmp_path):
+    from kukkiri.remaster import RemasterConfig, frame_schedule
 
-    path = _uneven(tmp_path / "uneven.mp4")
+    path = tmp_path / "variable.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=60:d=10",
+                    "-vf", "select='lt(t,5)+not(mod(n,2))'", "-fps_mode", "passthrough",
+                    "-c:v", "libx264", "-bf", "0", str(path)], check=True)
     info = probe(path)
-    fps, stride = stream_rate(info, RemasterConfig(ltx=True), path.name, path)
-    assert stride == 2
-    repeats = frame_repeats(path, fps / stride, info["nb_frames"], info["duration"], stride)
-    assert repeats is not None and len(repeats) == -(-info["nb_frames"] // 2)
-    assert abs(sum(repeats) - 15 * 30) <= 3
+    timing, repeats = frame_schedule(path, info, RemasterConfig(ltx=True))
+    assert timing["stride"] == 1 and timing["fps"] == 30
+    assert sum(repeats[:300]) == 150
+    assert repeats[300:] == [1] * 150
+    timing, repeats = frame_schedule(path, info, RemasterConfig(ltx=True, max_fps=0))
+    assert timing["fps"] == 60 and repeats[:300] == [1] * 300
+
+
+def test_last_picture_keeps_its_long_duration(tmp_path):
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+
+    src = tmp_path / "hold.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=30:d=2",
+                    "-c:v", "libx264", "-bf", "0", "-bsf:v", r"setts=duration=if(eq(N\,59)\,31\,DURATION)",
+                    "-video_track_timescale", "30000", str(src)], check=True)
+    timing, repeats = frame_schedule(src, probe(src), RemasterConfig(ltx=True))
+    assert timing["fps"] == 30 and sum(repeats) == 90 and repeats[-1] == 31
+
+
+def test_missing_count_uses_packet_timing_with_wrong_header(tmp_path):
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+
+    src = tmp_path / "fragmented.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=50:d=5",
+                    "-c:v", "libx264", "-movflags", "empty_moov+frag_keyframe", str(src)], check=True)
+    info = dict(probe(src), fps=60.0, nb_frames=0)
+    timing, repeats = frame_schedule(src, info, RemasterConfig(ltx=True, max_fps=0))
+    assert timing["fps"] == 50 and timing["frames"] == 250 and repeats is None
 
 
 def test_an_uneven_rate_under_half_the_declared_one_is_placed_by_its_timestamps(tmp_path):
@@ -261,3 +287,29 @@ def test_unreadable_timestamps_fall_back_to_the_usual_stamping(tmp_path, monkeyp
     monkeypatch.setattr(video_io, "_packet_times", broken)
     fps, _ = stream_rate(info, RemasterConfig(ltx=False), path.name, path)
     assert fps < 59
+
+
+def test_wrong_nominal_rate_respects_the_30_fps_cap(tmp_path):
+    from kukkiri.remaster import RemasterConfig, output_rate, stream_rate
+
+    path, info = _steady(tmp_path / "source.mp4", 50, 60.0)
+    for cap, expected in ((0.0, 50.0), (30.0, 30.0)):
+        cfg = RemasterConfig(max_fps=cap)
+        source_fps, stride = stream_rate(info, cfg, path.name, path)
+        assert source_fps == 50.0
+        fps = output_rate(source_fps, stride, cfg)
+        assert fps == expected
+        repeats = frame_repeats(path, fps, info["nb_frames"], info["video_duration"], stride, source_fps)
+        frames = sum(repeats) if repeats is not None else info["nb_frames"]
+        assert abs(frames / fps - info["video_duration"]) <= 1 / fps
+
+
+def test_variable_timing_is_preserved_even_when_average_matches_output(tmp_path, monkeypatch):
+    path = tmp_path / "variable.mp4"
+    # The first half uses half the output rate and the second half uses twice that rate.
+    slots = [0, 2, 4, 6, 8, 9, 9.5, 10, 10.5, 11, 11.5, 11.75]
+    monkeypatch.setattr(video_io, "_packet_times", lambda _: tuple(slot / 30 for slot in slots))
+    for frame_count in (len(slots), 0):
+        repeats = frame_repeats(path, 30, frame_count, len(slots) / 30)
+        assert repeats[:4] == [2] * 4
+        assert 0 in repeats[4:]
