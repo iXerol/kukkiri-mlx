@@ -679,6 +679,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
     _RAN[0] = True
     extra = {}
+    if not gpus and cfg.ltx and pick() is Device.MPS:
+        extra.update(restart=getattr(args, "restart", False), resume_source=original or src, resume_section=section)
     if getattr(args, "live", None):
         extra["live_dir"] = Path(args.live)
         print(f"live stream: {extra['live_dir'] / 'index.m3u8'} (HLS), from the first seconds restored", file=sys.stderr)
@@ -794,6 +796,10 @@ def _explain(e: BaseException) -> str | None:
     import torch
 
     text = f"{type(e).__name__}: {e}"
+    if ("kIOGPUCommandBufferCallbackErrorImpactingInteractivity" in text
+            or "[METAL] Command buffer execution failed: Impacting Interactivity" in text):
+        return ("macOS interrupted GPU processing to keep the system responsive. "
+                "Try again after other GPU-intensive tasks have finished. " + _SEND_LOG)
     if isinstance(e, torch.OutOfMemoryError) or "OutOfMemoryError" in text or "CUDA out of memory" in text:
         from kukkiri import limits
 
@@ -1102,8 +1108,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (AMD: as PyTorch lists them; default: the first)")
     r.add_argument("--gpus", help="restore each video split across these NVIDIA GPUs at once, e.g. 0,1 or all; an "
                    "interrupted run resumes when run again")
-    r.add_argument("--restart", action="store_true", help="with --gpus: start over instead of resuming an "
-                   "unfinished split restore")
+    r.add_argument("--restart", action="store_true", help="discard saved progress and start over (Apple kiyo-ltx or split restores)")
     r.add_argument("-v", "--verbose", action="store_true")
     m = sub.add_parser("add-mosaic", help="add mosaics: a block mosaic over the areas that are normally censored")
     m.add_argument("input", nargs="+", help="video files and/or folders (searched recursively)")
