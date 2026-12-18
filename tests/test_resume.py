@@ -128,6 +128,21 @@ def test_full_frame_model_failure_preserves_lead_and_blend(tmp_path):
     assert torch.equal(torch.stack(out), torch.stack(reference))
 
 
+def test_partial_batch_reuses_cached_crops_in_order(tmp_path):
+    cp = resume.Checkpoint(tmp_path)
+    clips = [(track, 0, 95, ("small",)) for track in range(4)]
+    for i in (0, 2):
+        cp.restore(*clips[i], lambda: np.array([i], dtype=np.uint8))
+
+    def compute(indices):
+        assert indices == [1, 3]
+        return [np.array([i], dtype=np.uint8) for i in indices]
+
+    outputs = resume.Checkpoint(tmp_path).restore_batch(clips, compute)
+    assert [out.item() for out in outputs] == list(range(4))
+    resume.Checkpoint(tmp_path).restore_batch(clips, lambda _: pytest.fail("repeated inference"))
+
+
 def test_recovery_checks_the_entire_frame_schedule_before_replay(tmp_path):
     cp = resume.Checkpoint(tmp_path)
     timing = dict(source_fps=62.5, fps=30, stride=2, frames=500, repeats="original")

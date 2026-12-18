@@ -564,11 +564,13 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     def large(tr, sp) -> bool:
         return routes_to_ltx(tr, sp, restorer.ltx_min_size, frame_hw[0])
 
+    def clip_key(tr, sp, cc, kind):
+        return tr.track_id, sp[0], sp[-1], (kind, cc.rects, cc.pads, cc.sizes, cc.eye)
+
     def cached(tr, sp, cc, kind, compute):
         if not checkpoint:
             return compute()
-        layout = (kind, cc.rects, cc.pads, cc.sizes, cc.eye)
-        return checkpoint.restore(tr.track_id, sp[0], sp[-1], layout, compute)
+        return checkpoint.restore(*clip_key(tr, sp, cc, kind), compute)
 
     def run_group(group) -> None:
         _bcc = (
@@ -584,18 +586,26 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                 _, tr, sp, _ = group[k]
                 ccs[k] = _bcc(tr, sp, frames, CANVAS_SIZE)
                 ahead.put(tr, sp, group[k][3], ccs[k])
-            token = limits.begin()
-            try:
-                with gpu_lock():
-                    if checkpoint:
-                        res = [cached(group[k][1], group[k][2], ccs[k], "small",
-                                      lambda k=k: restorer.restore_canvas(ccs[k].crops)) for k in small]
-                    elif hasattr(restorer, "restore_canvases"):
-                        res = restorer.restore_canvases([ccs[k].crops for k in small])
-                    else:
-                        res = [restorer.restore_canvas(ccs[k].crops) for k in small]
-            finally:
-                limits.end(token)
+
+            def restore_small(indices):
+                crops = [ccs[small[i]].crops for i in indices]
+                token = limits.begin()
+                try:
+                    with gpu_lock():
+                        if hasattr(restorer, "restore_canvases"):
+                            return restorer.restore_canvases(crops)
+                        return [restorer.restore_canvas(crop) for crop in crops]
+                finally:
+                    limits.end(token)
+
+            if checkpoint:
+                clips = []
+                for k in small:
+                    _, tr, sp, _ = group[k]
+                    clips.append(clip_key(tr, sp, ccs[k], "small"))
+                res = checkpoint.restore_batch(clips, restore_small)
+            else:
+                res = restore_small(range(len(small)))
             for k, r in zip(small, res):
                 outs[k] = r
         for k in (k for k, t in enumerate(to_ltx) if t):
