@@ -132,7 +132,19 @@ GPU decoder cannot read directly (AVI, WMV, MPEG-TS, ...) are converted to MP4 f
 
 Subtitles are kept. Image subtitles (e.g. Blu-ray) need an `.mkv` output: `-o restored.mkv`.
 
-The output can be played while it is written (`<name>.part`, renamed when done; in the app, **Watch** opens it in VLC).
+Use **Watch** in the app to play `<output>.part` in VLC while the restore runs.
+Only one restore can write to an output path at a time. The final file appears after muxing succeeds.
+
+The source compatibility check uses ffprobe. Damage can still surface during decoding.
+On a fatal source error, kukkiri stops without repairing the source or restarting the restore.
+For `restored.mp4`, look for completed video in `restored.unfinished.mp4` or a numbered
+copy such as `restored.unfinished.2.mp4`. If the file could not be moved, check
+`restored.mp4.part`. Keep any recovery directory for a later manual resume.
+
+For variable frame rate video, kukkiri uses presentation timestamps to place pictures
+on a constant output frame grid. It repeats or drops pictures as needed to preserve
+playback timing. The kiyo-ltx default caps that grid at 30 fps. Use `--keep-fps`
+to use the detected source rate instead.
 
 | Option | |
 |---|---|

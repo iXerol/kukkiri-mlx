@@ -46,6 +46,7 @@ def test_live_is_handed_to_the_restore_as_its_live_folder(monkeypatch, tmp_path,
 
     def remaster(src, dst, weights, **kw):
         seen.update(kw)
+        dst.write_bytes(b"published")
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "_small_gpus", lambda args: False)
@@ -57,6 +58,7 @@ def test_live_is_handed_to_the_restore_as_its_live_folder(monkeypatch, tmp_path,
     a.model = "kiyo-v4"
     with pytest.raises(KeyboardInterrupt):
         cli._run_remaster(remaster, tmp_path / "in.mp4", tmp_path / "o.mp4", tmp_path, a)
+    assert (tmp_path / "o.mp4").read_bytes() == b"published"
     assert seen["live_dir"] == tmp_path / "live" and "index.m3u8" in capsys.readouterr().err
     seen.clear()
     plain = _args(monkeypatch, ["restore", "in.mp4"])
