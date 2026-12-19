@@ -3,6 +3,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from kukkiri.timefmt import hms
+
 PREVIEW_S = 30
 PREVIEW_COUNT = 3
 PREVIEW_SPACING_S = 300
@@ -100,6 +102,6 @@ def make_previews(src: Path, restored: Path, result, ffmpeg: str = "ffmpeg", src
             log(f"preview: {out}")
         except Exception as e:
             detail = getattr(e, "stderr", "") or ""
-            log(f"preview at {_stamp(start)} failed: {e} {detail[-300:]}")
+            log(f"preview at {hms(start)} failed: {e} {detail[-300:]}")
             out.unlink(missing_ok=True)
     return written

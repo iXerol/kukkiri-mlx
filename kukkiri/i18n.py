@@ -180,7 +180,6 @@ _STRINGS = {
     "Progress": ("진행률", "进度", "進度"),
     "Speed": ("속도", "速度", "速度"),
     "Time left": ("남은 시간", "剩余时间", "剩餘時間"),
-    "{n} min": ("{n}분", "{n} 分钟", "{n} 分鐘"),
     "Resource use": ("리소스 사용", "资源占用", "資源占用"),
     "Still being tested. If kukkiri runs out of memory, set these back to their defaults.": (
         "아직 테스트 중입니다. kukkiri의 메모리가 부족해지면 이 설정을 기본값으로 되돌리세요.",

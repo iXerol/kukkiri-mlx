@@ -6,6 +6,8 @@ import sys
 import threading
 import time
 
+from kukkiri.timefmt import hms
+
 _lock = threading.Lock()
 forward = None
 ltx_seconds: list[float] = []
@@ -147,7 +149,7 @@ def start_heartbeat() -> None:
                 where += f", {(p['done'] - last[1]) / (now - last[2]):.1f} per second since the last line"
             idle = now - p["since"]
             if idle > every * 0.9:
-                where += f", no visible progress for {idle / 60:.1f} min"
+                where += f", no visible progress for {hms(idle)}"
             last = (p["stage"], p["done"], now)
             report(where)
 

@@ -28,6 +28,7 @@ from kukkiri.geometry import (
     uncanvas_frame,
 )
 from kukkiri.tracker import Track
+from kukkiri.timefmt import hms
 
 CANVAS_SIZE = RESTORE_CROP_SIZE
 
@@ -527,7 +528,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                 import sys
 
                 msg = (
-                    f"restore stalled: no frame finished for {stall_s:.0f} s at frame {nxt} (frontier "
+                    f"restore stalled: no frame finished for {hms(stall_s)} at frame {nxt} (frontier "
                     f"{source.frontier}, decoded {getattr(frames, 'decoded', '?')}, frames {len(frames)})"
                 )
                 if sys.stderr is not None:
