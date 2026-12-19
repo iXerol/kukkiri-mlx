@@ -12,6 +12,9 @@ bounded window of frames is ever held in memory, so a two-hour film needs no mor
 4. **Blend.** The restored region is feathered back into the frame just past the detected area, and the video is
    encoded on the GPU.
 
+For checkpoint replay, decode failures and how timestamps map to the output frame grid, see
+[Restore recovery and timing](restore-recovery.md).
+
 ## What a restored video records
 
 The restored video's `comment` tag says what it was restored with: the kukkiri version, the model and its settings
