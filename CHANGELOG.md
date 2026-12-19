@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.3
+
+### Fixes
+
+- kiyo-ltx on smaller GPUs restores long videos in one go again, as fast as 0.19.1. To use less disk space instead (slower), set the environment variable `KUKKIRI_SPLIT` to `1` ([#69](https://github.com/treehog2/kukkiri/issues/69))
+
 ## 0.19.2
 
 ### New

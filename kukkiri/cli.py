@@ -771,6 +771,8 @@ def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
         return None
     if job_dir(dst).exists() and not getattr(args, "restart", False):
         return [args.gpu]
+    if passes and os.environ.get("KUKKIRI_SPLIT") != "1":
+        return None
     return [args.gpu] if float(info.get("duration") or 0) >= (PASSES_FROM_MIN if passes else SPLIT_FROM_MIN) * 60 else None
 
 
