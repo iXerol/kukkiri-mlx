@@ -22,6 +22,7 @@ from kukkiri import device, limits
 from kukkiri.video_io import ENCODE_MAX_SIDE
 from kukkiri.device import Device
 from kukkiri.errors import Explained, FFmpegError, SourceTruncated
+from kukkiri.timefmt import hms
 
 logger = logging.getLogger(__name__)
 
@@ -370,8 +371,7 @@ def face_note(face_tracks, fps: float, start_s: float = 0.0) -> str | None:
         return None
 
     def clock(f: int) -> str:
-        t = int(start_s + (f / fps if fps else 0))
-        return f"{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
+        return hms(start_s + (f / fps if fps else 0))
 
     n = len(face_tracks)
     spans = ", ".join(f"{clock(a)}-{clock(b)}" for a, b in face_tracks[:20]) + (", ..." if n > 20 else "")
@@ -706,7 +706,7 @@ def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | N
                 fps /= 2
             real = fps
     if real != fps:
-        logger.warning(f"{name}: declares {fps:.3f} fps but holds {n_frames} frames over {duration:.0f} s: "
+        logger.warning(f"{name}: declares {fps:.3f} fps but holds {n_frames} frames over {hms(duration)}: "
                        f"stamping at {real:.3f}")
         fps = real
     max_fps = cfg.max_fps if cfg.max_fps is not None else (30.0 if cfg.ltx else 0.0)
@@ -1047,7 +1047,7 @@ def _restore_once(
         repeats = repeats[-(-frame_range[0] // stride) : -(-frame_range[1] // stride)]
     n_out = sum(repeats) if repeats else n_frames
     if repeats:
-        logger.info(f"variable frame rate: {n_frames} frames over {info.get('duration')} s -> {n_out} at {fps:.3f} fps")
+        logger.info(f"variable frame rate: {n_frames} frames over {hms(info.get('duration') or 0)} -> {n_out} at {fps:.3f} fps")
     if scale_to:
         logger.info(f"source {height}p served at {scale_to[0]}p ({scale_to[1]}x{scale_to[0]})")
     src_bitrate = input_bitrate
@@ -1271,7 +1271,7 @@ def _restore_once(
         "n_windows": source.n_jobs if source else 0,
         "n_frames_touched": len(touched),
     }
-    logger.info(f"remaster (detect + restore + encode): {remaster_s:.1f} s, {json.dumps(d)}")
+    logger.info(f"remaster (detect + restore + encode): {hms(remaster_s)}, {json.dumps(d)}")
 
     if progress:
         progress(ProgressEvent(99.0, "remux", n_frames, n_frames, 5.0))

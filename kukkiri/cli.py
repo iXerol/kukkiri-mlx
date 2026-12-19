@@ -12,6 +12,7 @@ from pathlib import Path
 from kukkiri.constants import FORK_ISSUES_URL
 from kukkiri.device import Device, env_problem, half_broken, pick, rocm, use_discrete_amd_gpu
 from kukkiri.errors import Explained, FFmpegError, NotEnoughDisk
+from kukkiri.timefmt import hms
 from kukkiri.tools import tool
 from kukkiri.weights import DEFAULT_DETECTOR, DETECTOR_NAMES, MODELS
 
@@ -200,7 +201,7 @@ def _input_line(src: Path, dst: Path) -> str:
 
     try:
         i = probe(src)
-        parts = [f"{i['width']}x{i['height']}", f"{i['fps']:.3f} fps", f"{i['video_duration']:.0f} s",
+        parts = [f"{i['width']}x{i['height']}", f"{i['fps']:.3f} fps", hms(i["video_duration"]),
                  f"{i['nb_frames']} frames", f"{i['bit_rate'] / 1e6:.1f} Mbps", f"{src.stat().st_size / 2**30:.2f} GB"]
         parts += [f"pixel shape {i['sar'][0]}:{i['sar'][1]}"] if i["sar"] else []
         parts += [f"rotated {i['rotation']:g}"] if i["rotation"] else []
@@ -484,7 +485,7 @@ def _patch_info(file: Path) -> int:
     src = meta.get("source") or {}
     print(_made_with(meta) + f" (kukkiri {meta.get('kukkiri', '?')})")
     print(f"for the original: {src.get('width')}x{src.get('height')}, {src.get('fps')} fps, {src.get('frames')} frames, "
-          f"{src.get('duration')} s, {(src.get('size') or 0) / 1e6:.0f} MB")
+          f"{hms(src.get('duration') or 0)}, {(src.get('size') or 0) / 1e6:.0f} MB")
     return 0
 
 
@@ -516,7 +517,7 @@ def _apply(args) -> int:
     except (Explained, FFmpegError, OSError) as e:
         print(f"\nerror: {e}", file=sys.stderr)
         return 1
-    print(f"\ndone: {dst} ({n} frames, {time.time() - t0:.0f} s)", file=sys.stderr)
+    print(f"\ndone: {dst} ({n} frames, {hms(time.time() - t0)})", file=sys.stderr)
     return 0
 
 
@@ -545,7 +546,7 @@ def _add_mosaic_one(src: Path, dst: Path, args) -> int:
     t0 = time.time()
     done, n = add_mosaic(src, dst, args._detector, block=args.block, ffmpeg=args.ffmpeg,
                      progress=lambda pct: print(f"\rmosaic: {pct:5.1f}%   ", end="", file=sys.stderr, flush=True))
-    print(f"\ndone: {dst} ({done} of {n} frames mosaicked, {time.time() - t0:.0f} s)", file=sys.stderr)
+    print(f"\ndone: {dst} ({done} of {n} frames mosaicked, {hms(time.time() - t0)})", file=sys.stderr)
     return 0
 
 
@@ -567,8 +568,8 @@ def _restore_one(src: Path, dst: Path, args) -> int:
             began = time.monotonic()
 
             def progress(done: float) -> None:
-                left = (time.monotonic() - began) * (1 - done) / done / 60 if done else 0
-                eta = f", {left:.1f} min left" if left >= 0.1 else ""
+                left = (time.monotonic() - began) * (1 - done) / done if done else 0
+                eta = f", {hms(left)} left" if left >= 6 else ""
                 print(f"\rcut: {done * 100:5.1f}%{eta}   ", end="", file=sys.stderr, flush=True)
 
             section, begins = cut_section(src, Path(tmp) / "section.mp4", start, duration, ffmpeg=args.ffmpeg,
@@ -576,8 +577,7 @@ def _restore_one(src: Path, dst: Path, args) -> int:
             print(file=sys.stderr)
             if start - begins > 0.05:
                 at = round(begins, 1)
-                clock = f"{int(at // 3600)}:{int(at // 60 % 60):02d}" if at >= 3600 else f"{int(at // 60)}"
-                print(f"the section starts at {clock}:{at % 60:04.1f}, the keyframe before {args.start}", file=sys.stderr)
+                print(f"the section starts at {hms(at, 1)}, the keyframe before {args.start}", file=sys.stderr)
                 duration = round(duration + start - begins, 3) if duration else None
             return _run_remaster(remaster, section, dst, weights, args, original=src, section=(begins, duration))
     if not args.skip_check and not args.full_frame:
@@ -585,7 +585,7 @@ def _restore_one(src: Path, dst: Path, args) -> int:
 
         scan = scan_keyframes(src, detector_checkpoint(weights), ffmpeg=args.ffmpeg, size=detector_size(version_of(args.model)))
         print(f"check: mosaic on {scan.mosaic_frac:.1%} of keyframes, uncensored on {scan.genital_frac:.1%}"
-              f" ({scan.keyframes} keyframes, {scan.seconds:.0f} s)", file=sys.stderr)
+              f" ({scan.keyframes} keyframes, {hms(scan.seconds)})", file=sys.stderr)
         if not scan.restorable:
             err = scan.error(scan.reason)
             kind = "already uncensored or restored" if isinstance(err, AlreadyRemasteredError) else "nothing to restore"
@@ -617,8 +617,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     import time
 
     task_started = time.monotonic()
-    print(_input_line(Path(original or src), Path(dst)) + (f", section {section[0]:g} s + {section[1] or 'to the end'}"
-                                                          if section else ""), file=sys.stderr)
+    span = f", section {hms(section[0])} + {hms(section[1]) if section[1] else 'to the end'}" if section else ""
+    print(_input_line(Path(original or src), Path(dst)) + span, file=sys.stderr)
 
     recent = {}
     first = []
@@ -626,7 +626,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     def progress(ev):
         from kukkiri.split import ETA_WINDOW_S
 
-        eta = f", {ev.eta_s / 60:.1f} min left" if (ev.eta_s or 0) > 0 else ""
+        eta = f", {hms(ev.eta_s)} left" if (ev.eta_s or 0) > 0 else ""
         now, seen = time.monotonic(), recent.setdefault(ev.stage, [])
         if seen and ev.frames_done < seen[-1][1]:
             seen.clear()
@@ -637,9 +637,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
         fps = f", {(ev.frames_done - seen[0][1]) / dt:.0f} fps" if ev.stage == "remaster" and dt > 2 else ""
         if ev.stage != "preparing" and not first:
             first.append(now)
-        elapsed = int(now - task_started)
-        duration = f"{elapsed // 3600}:{elapsed // 60 % 60:02d}:{elapsed % 60:02d}"
-        print(f"\r{ev.stage}: {ev.pct:5.1f}%{eta}{fps}, elapsed {duration}   ", end="", file=sys.stderr, flush=True)
+        elapsed = hms(now - task_started)
+        print(f"\r{ev.stage}: {ev.pct:5.1f}%{eta}{fps}, elapsed {elapsed}   ", end="", file=sys.stderr, flush=True)
 
     from kukkiri.remaster import RemasterConfig
 
@@ -724,7 +723,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     note = face_note(getattr(r, "face_tracks", None), r.fps, section[0] if section else 0.0)
     if note:
         print(note, file=sys.stderr)
-    print(f"\ndone: {r.output} ({r.frames_touched} of {r.frames} frames restored, {r.total_s:.0f} s)", file=sys.stderr)
+    print(f"\ndone: {r.output} ({r.frames_touched} of {r.frames} frames restored, {hms(r.total_s)})", file=sys.stderr)
     if getattr(r, "patch", ""):
         print(f"patch: {r.patch} ({Path(r.patch).stat().st_size / 1e6:.1f} MB): with the same original video, "
               "`kukkiri apply <original> <patch>` rebuilds the restored one without a GPU", file=sys.stderr)
@@ -806,7 +805,7 @@ def _explain(e: BaseException) -> str | None:
     low_ram = ""
     if "StreamStalled" in text or "restore stalled" in text:
         stall = float(os.environ.get("KUKKIRI_STALL_S", "900"))
-        when = f"{stall / 60:g} minutes" if stall >= 60 else f"{stall:g} seconds"
+        when = hms(stall)
         return (f"the restore stopped making progress for {when}. This usually means the GPU or system memory is "
                 "full and the computer is swapping. Close other programs and start it again." + low_ram + " " + _SEND_LOG)
     if f"exit {WINDOWS_CRASH}" in text:

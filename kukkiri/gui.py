@@ -15,6 +15,7 @@ from kukkiri.constants import DISCORD_INVITES, FORK_ISSUES_URL, FORK_REPO_URL, H
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
 from kukkiri.mux import partial_path
 from kukkiri.split import BUSY_EXIT, job_dir
+from kukkiri.timefmt import hms
 from kukkiri.weights import MODELS as ALL_MODELS
 from kukkiri.weights import default_dir, download_size, is_ltx, missing, pending_bytes, version_of
 
@@ -112,7 +113,7 @@ def _patch_fits(args: list[str]) -> bool:
 
 MODELS = ALL_MODELS
 
-_PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, ([\d.]+) min left)?(?:, (\d+) fps)?(?:, elapsed \d+:\d{2}:\d{2})?")
+_PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, (\d+:\d{2}:\d{2}) left)?(?:, (\d+) fps)?(?:, elapsed \d+:\d{2}:\d{2})?")
 _LOG_NOISE_RE = re.compile(
     r"INVALID INDEX|Unable to load package|^nanobind:|^- (leaked|\.\.\. skipped)"
     r"|rf-detr - (Using a different number of positional encodings|Using patch size|Checkpoint has \d+ classes)"
@@ -209,20 +210,10 @@ class Job:
     output: Path | None = None
 
 
-def _clock(seconds: float) -> str:
-    s = int(round(seconds))
-    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
-
-
-def _hms(seconds: float) -> str:
-    s = max(0, int(seconds))
-    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"
-
-
 def _section_text(job: Job) -> str:
     if job.duration:
         start = _seconds(job.start or "0")
-        return f"{_clock(start)} - {_clock(start + _seconds(job.duration))}"
+        return f"{hms(round(start))} - {hms(round(start + _seconds(job.duration)))}"
     return tr("from {start}", start=job.start) if job.start else tr("whole video")
 
 
@@ -1371,7 +1362,7 @@ class MainWindow(QMainWindow):
         if self.current is None or self._began is None:
             return
         seconds = self._elapsed_seconds()
-        duration = _hms(seconds)
+        duration = hms(seconds)
         self.table.item(self.current, _ELAPSED).setText(duration)
         if int(seconds) - self._elapsed_log_at >= 120:
             self._log_full(f"Elapsed: {duration}")
@@ -1912,8 +1903,7 @@ class MainWindow(QMainWindow):
                 label = {"remaster": "Restoring", "remux": "Finishing", "preparing": "Preparing",
                          "download": "Downloading weights", "detect": "Finding mosaics",
                          "ltx": "Restoring with LTX", "cut": "Cutting section"}.get(stage, stage)
-                self._set(self.current, label, pct, tr("{n} min", n=f"{float(eta):.1f}") if eta else "",
-                          f"{fps} fps" if fps else "")
+                self._set(self.current, label, pct, eta or "", f"{fps} fps" if fps else "")
                 continue
             if line.startswith("done:"):
                 self._done = True
@@ -1927,7 +1917,7 @@ class MainWindow(QMainWindow):
                 self.log.appendPlainText(line)
 
     def _finished(self, code: int, _status) -> None:
-        duration = _hms(self._elapsed_seconds())
+        duration = hms(self._elapsed_seconds())
         self._log_full(f"Elapsed: {duration}")
         self.log.appendPlainText(tr("Elapsed: {time}", time=duration))
         self._began, self._paused_at = None, None

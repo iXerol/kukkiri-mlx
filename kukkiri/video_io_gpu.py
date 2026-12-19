@@ -11,6 +11,7 @@ from pathlib import Path
 import torch
 
 from kukkiri.errors import FFmpegError
+from kukkiri.timefmt import hms
 from kukkiri.tools import tool
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ def repair_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> Path:
     run = _run_reencode(cmd, at)
     if run.returncode != 0 or not out.exists():
         raise FFmpegError(f"could not repair {Path(video).name} ({run.returncode}): {run.stderr[-500:]}")
-    logger.info(f"{Path(video).name}: repaired copy in {time.time() - t:.0f} s")
+    logger.info(f"{Path(video).name}: repaired copy in {hms(time.time() - t)}")
     return out
 
 
@@ -152,7 +153,7 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     logger.info(
         f"{Path(video).name} ({j.get('format', {}).get('format_name')}, {codecs.get('video')} {pix_fmt}"
         f"/{codecs.get('audio')})"
-        f" -> {'remux' if video_ok else 're-encode'} in {time.time() - t:.1f} s"
+        f" -> {'remux' if video_ok else 're-encode'} in {hms(time.time() - t)}"
     )
     return out
 
