@@ -301,12 +301,14 @@ def test_a_job_resumed_with_another_detector_starts_over(tmp_path, monkeypatch, 
     assert part.exists() == kept
 
 
-def _passes(monkeypatch, staged: bool, minutes: float):
+def _passes(monkeypatch, staged: bool, minutes: float, less_disk: bool = False):
     from types import SimpleNamespace
 
     from kukkiri import cli, device, remaster, video_io
 
     monkeypatch.delenv("KUKKIRI_SPLIT", raising=False)
+    if less_disk:
+        monkeypatch.setenv("KUKKIRI_SPLIT", "1")
     monkeypatch.setattr(device, "nv_video", lambda: True)
     monkeypatch.setattr(remaster, "_ltx_staged", lambda big=False: staged)
     monkeypatch.setattr(remaster, "_above_1080p", lambda info, cfg: False)
@@ -314,11 +316,13 @@ def _passes(monkeypatch, staged: bool, minutes: float):
     return cli, SimpleNamespace(gpus=None, gpu=None, restart=False)
 
 
-@pytest.mark.parametrize("staged, minutes, parts", [(True, 44, False), (True, 45, True), (False, 14, False), (False, 15, True)])
-def test_long_videos_restore_in_parts(tmp_path, monkeypatch, staged, minutes, parts):
+@pytest.mark.parametrize("staged, minutes, less_disk, parts", [(True, 45, False, False), (True, 44, True, False),
+                                                              (True, 45, True, True), (False, 14, False, False),
+                                                              (False, 15, False, True)])
+def test_long_videos_restore_in_parts(tmp_path, monkeypatch, staged, minutes, less_disk, parts):
     from kukkiri.remaster import RemasterConfig
 
-    cli, args = _passes(monkeypatch, staged, minutes)
+    cli, args = _passes(monkeypatch, staged, minutes, less_disk)
     got = cli._split_gpus(args, tmp_path / "in.mp4", tmp_path / "out.mp4", RemasterConfig(ltx=True))
     assert got == ([None] if parts else None)
 
@@ -326,7 +330,7 @@ def test_long_videos_restore_in_parts(tmp_path, monkeypatch, staged, minutes, pa
 def test_full_frame_in_passes_is_not_split(tmp_path, monkeypatch):
     from kukkiri.remaster import RemasterConfig
 
-    cli, args = _passes(monkeypatch, True, 120)
+    cli, args = _passes(monkeypatch, True, 120, less_disk=True)
     cfg = RemasterConfig(ltx=True, full_frame=True)
     assert cli._split_gpus(args, tmp_path / "in.mp4", tmp_path / "out.mp4", cfg) is None
 
