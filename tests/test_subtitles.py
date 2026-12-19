@@ -432,7 +432,7 @@ def test_a_video_whose_length_cannot_be_read_is_written_without_subtitles(tmp_pa
 
     def unreadable(cmd, *args, **kw):
         r = run(cmd, *args, **kw)
-        if "stream:format=duration,bit_rate" in cmd:
+        if str(plain.parent / "o.mp4.part") == cmd[-1] and "-show_entries" in cmd:
             r.stdout = answer
         return r
 
@@ -457,3 +457,23 @@ def test_added_subtitles_end_with_the_picture_when_the_sound_runs_longer(tmp_pat
     assert video_io.add_subtitles(video, whole)
     _, last = _ends(video)
     assert "long" in _cues(video) and last < 4.3
+
+
+@pytest.mark.parametrize("source,codec", [("in.mp4", "mov_text"), ("in.mkv", "srt")])
+@pytest.mark.parametrize("out", ["out.mp4", "out.mkv"])
+def test_cues_are_clipped_to_the_rebased_video(tmp_path, source, codec, out):
+    from kukkiri.video_io_gpu import gpu_readable_source
+
+    src = tmp_path / source
+    cues = tmp_path / "in.srt"
+    cues.write_text("1\n00:00:00,500 --> 00:00:01,000\nearly\n\n2\n00:00:01,500 --> 00:00:02,500\nspans\n\n"
+                    "3\n00:00:02,750 --> 00:00:03,000\nlater\n\n4\n00:00:05,500 --> 00:00:06,500\nend\n")
+    _ffmpeg("-itsoffset", 2, "-f", "lavfi", "-i", "color=s=128x96:r=25:d=4", "-f", "lavfi", "-i", "sine=d=7",
+            "-i", cues, "-map", "0:v", "-map", "1:a", "-map", "2:s", "-fps_mode", "passthrough",
+            "-c:v", "libx264", "-bf", 0, "-c:a", "aac", "-c:s", codec, src)
+    readable = gpu_readable_source(src, tmp_path)
+    result = _cues(_mux(readable, tmp_path / out, src, tmp_path))
+    assert "early" not in result
+    assert "00:00:00,000 --> 00:00:00,500\nspans" in result
+    assert "00:00:00,750 --> 00:00:01,000\nlater" in result
+    assert "00:00:03,500 --> 00:00:04,000\nend" in result
