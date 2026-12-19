@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,8 +14,8 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon
 from kukkiri.cli import LTX_MIN_SIZE_PCT, LTX_MIN_VRAM_GB, VIDEO_EXTS, _seconds, collect_videos
 from kukkiri.constants import DISCORD_INVITES, FORK_ISSUES_URL, FORK_REPO_URL, HF_REPO, PUBLIC_REPO
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
-from kukkiri.mux import keep_partial, partial_path
-from kukkiri.split import BUSY_EXIT, job_dir
+from kukkiri.mux import clean_abandoned_mux, keep_partial, partial_path, watch_owner
+from kukkiri.split import BUSY_EXIT, JobBusy, job_dir, output_lock
 from kukkiri.timefmt import hms
 from kukkiri.weights import MODELS as ALL_MODELS
 from kukkiri.weights import default_dir, download_size, is_ltx, missing, pending_bytes, version_of
@@ -873,8 +874,9 @@ class MainWindow(QMainWindow):
         for b in (self.previews, self.when_done, self.watch_btn, self.run_btn, self.pause_btn, self.cancel_btn):
             buttons.addWidget(b)
         self._watch_index = None
+        self._watch_id = None
         self._watched: set = set()
-        self._leftovers: list[Path] = []
+        self._leftovers: list[tuple[Path, Path, os.stat_result]] = []
         self._watch_timer = QTimer(self)
         self._watch_timer.timeout.connect(self._update_watch)
         self._watch_timer.start(1000)
@@ -1854,6 +1856,8 @@ class MainWindow(QMainWindow):
         env.insert("PYTHONWARNINGS", "ignore")
         env.insert("KUKKIRI_WATCHABLE", "1")
         env.insert("KUKKIRI_KEEP_PART", "1")
+        self._watch_id = uuid.uuid4().hex
+        env.insert("KUKKIRI_WATCH_ID", self._watch_id)
         self.proc.setProcessEnvironment(env)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self._read)
@@ -1916,16 +1920,24 @@ class MainWindow(QMainWindow):
         self.pause_btn.setChecked(False)
         self.pause_btn.setText(tr("Pause"))
         self.pause_btn.blockSignals(False)
-        row, job = self.current, self.jobs[self.current]
+        row = self.current
         if getattr(self, "_log_held", None):
             self._log_full(self._log_held)
             self._log_held = None
         self._log_full(f"(exit code {code}{f' = 0x{code & 0xFFFFFFFF:08X}' if code < 0 or code > 255 else ''})")
-        self._end_watch(row, done=(code == 0 or self._done) and not (self.cancelled and not self._done))
+        # _next reserves a previously absent name. A completed atomic rename
+        # can precede the CLI's done line while it finishes the optional patch.
+        output = self.jobs[row].output
+        if output and code != BUSY_EXIT:
+            clean_abandoned_mux(output)
+            if self.cancelled and output.is_file():
+                self._done = True
+        if code == BUSY_EXIT:
+            self._watch_index = None
+        else:
+            self._end_watch(row, done=self._done or (code == 0 and not self.cancelled))
         if self.cancelled and not self._done:
             self._set(row, "Stopped", 0, "", "", elapsed=duration)
-            if job.output and job.output.exists():
-                job.output.unlink()
         elif code == 0 or self._done:
             self._set(row, "Done", 100, "", "", elapsed=duration)
         elif code == 2:
@@ -1991,12 +2003,22 @@ class MainWindow(QMainWindow):
         if out and out.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
 
+    def _owns_watch(self, part: Path) -> bool:
+        if not self._watch_id:
+            return False
+        try:
+            return watch_owner(part).read_bytes() == self._watch_id.encode()
+        except OSError:
+            return False
+
     def _watchable(self, row: int | None) -> Path | None:
         from kukkiri.watch import FragmentIndex, playlist_path
 
         if row is None or row != self.current or self.proc is None or not self.jobs[row].output:
             return None
         part = partial_path(self.jobs[row].output)
+        if not self._owns_watch(part):
+            return None
         if self._watch_index is None or self._watch_index.part != part:
             self._watch_index = FragmentIndex(part)
         if not part.exists():
@@ -2030,41 +2052,47 @@ class MainWindow(QMainWindow):
         part = partial_path(job.output)
         playlist = playlist_path(part)
         files = [playlist, playlist.with_name(playlist.name + ".tmp")]
-        if done:
-            files.append(part)
-        elif part.exists():
-            # The worker can be terminated before its muxer archives the video.
-            from kukkiri.split import JobBusy, _lock, _unlock
-
-            try:
-                held = _lock(job_dir(job.output))
-                try:
-                    if part.stat().st_size:
-                        kept = keep_partial(part)
-                        self._log_full(f"Partial video saved to {kept}")
-                finally:
-                    _unlock(job_dir(job.output), held)
-            except JobBusy:
-                return
-            except OSError as error:
-                self._log_full(f"Could not move {part}: {error}")
-        if done and id(job) in self._watched and index is not None and index.part == part and part.exists():
-            self._leftovers += files
-            try:
-                index.write(playlist, finished=True)
-            except OSError:
-                pass
+        try:
+            with output_lock(job.output):
+                if not self._owns_watch(part):
+                    return
+                watch_owner(part).unlink()
+                if done:
+                    files.append(part)
+                elif part.exists() and part.stat().st_size:
+                    # The worker may have been killed before it archived the video.
+                    kept = keep_partial(part)
+                    self._log_full(f"Partial video saved to {kept}")
+                watching = done and id(job) in self._watched and index is not None and index.part == part and part.exists()
+                if watching:
+                    try:
+                        index.write(playlist, finished=True)
+                    except OSError:
+                        pass
+                for path in files:
+                    if path.exists():
+                        self._leftovers.append((job.output, path, path.stat()))
+        except JobBusy:
             return
-        self._leftovers += files
-        self._clean_leftovers()
+        except OSError as error:
+            self._log_full(f"Could not clean up {part}: {error}")
+            return
+        if not watching:
+            self._clean_leftovers()
 
     def _clean_leftovers(self) -> None:
         keep = []
-        for p in self._leftovers:
+        for output, path, saved in self._leftovers:
             try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                keep.append(p)
+                with output_lock(output):
+                    # A later restore may have reused the same watch paths.
+                    current = path.stat()
+                    if os.path.samestat(saved, current) and saved.st_mtime_ns == current.st_mtime_ns:
+                        path.unlink()
+            except FileNotFoundError:
+                pass
+            except (JobBusy, OSError):
+                keep.append((output, path, saved))
         self._leftovers = keep
 
     def _watch(self, row: int | None, how: str = "") -> None:
