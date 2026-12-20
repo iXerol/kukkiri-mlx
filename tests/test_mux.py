@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import time
@@ -245,7 +246,7 @@ def test_the_live_set_grows_while_the_video_comes_in(tmp_path):
     for name in ("index.m3u8", "init.mp4", "seg_00042.m4s", "notes.txt"):
         (live / name).write_text("old")
     m = LiveMuxer(src, tmp_path / "o.mp4", 25.0, 20.0, live_dir=live)
-    assert sorted(p.name for p in live.iterdir()) in (["notes.txt"], ["init.mp4", "notes.txt"])
+    assert sorted(p.name for p in live.iterdir() if not p.name.startswith(".kukkiri-")) in (["notes.txt"], ["init.mp4", "notes.txt"])
     data = raw.read_bytes()
     half = len(data) // 2
     m.stdin.write(data[:half])
@@ -451,3 +452,129 @@ def test_a_stopped_live_set_is_left_open_while_a_player_reads_its_playlist(tmp_p
     mux._close_unfinished(Container(), tmp_path)
     assert playlist.read_text() == "#EXTM3U\nseg_00000.m4s\n"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["index.m3u8", "seg_00000.m4s"]
+
+
+def test_interrupted_restore_preserves_playable_video_and_previous_attempts(tmp_path):
+    src = _source(tmp_path / "src.mp4", 3, ["-c:a", "aac"])
+    dst = tmp_path / "o.mp4"
+    old = tmp_path / "o.mp4.part"
+    old.write_bytes(b"previous attempt")
+    m = LiveMuxer(src, dst, 25.0, 6.0)
+    m.stdin.write(_raw(src, tmp_path / "v.h264"))
+    m.kill()
+    assert (tmp_path / "o.unfinished.mp4").read_bytes() == b"previous attempt"
+    kept = tmp_path / "o.unfinished.2.mp4"
+    result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+                             "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(kept)],
+                            capture_output=True, text=True, check=True)
+    assert int(result.stdout.strip()) == 75
+    assert not dst.exists()
+
+
+def test_interrupt_during_final_mux_keeps_previous_output(tmp_path, monkeypatch):
+    src = _source(tmp_path / "src.mp4", 3, ["-c:a", "aac"])
+    dst = tmp_path / "out.mp4"
+    dst.write_bytes(b"previous output")
+    m = LiveMuxer(src, dst, 25.0, 3.0)
+    m.stdin.write(_raw(src, tmp_path / "v.h264"))
+    m.growing.close()
+
+    def interrupt(staged):
+        staged.write_bytes(b"incomplete mux")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(m, "_finish", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        m.close()
+    assert dst.read_bytes() == b"previous output"
+    assert (tmp_path / "out.unfinished.mp4").stat().st_size > 0
+    assert not list(tmp_path.glob("*.kukkiri-job"))
+
+
+def test_next_final_mux_reclaims_abandoned_stage(tmp_path):
+    import sys
+    from kukkiri.mux import final_stage
+    from kukkiri.split import JobBusy
+
+    dst = tmp_path / "movie.mp4"
+    code = """
+import os, sys
+from pathlib import Path
+from kukkiri.mux import final_stage
+with final_stage(Path(sys.argv[1])) as staged:
+    staged.write_bytes(b'partial mux')
+    os._exit(7)
+"""
+    assert subprocess.run([sys.executable, "-c", code, str(dst)]).returncode == 7
+    with final_stage(dst) as staged:
+        assert not list(staged.parent.iterdir())
+        staged.write_bytes(b"active")
+        with pytest.raises(JobBusy):
+            with final_stage(dst):
+                pytest.fail("overlapping final mux")
+        assert staged.read_bytes() == b"active"
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires inherited file descriptors")
+def test_late_mac_worker_cannot_overwrite_a_reused_part_path(tmp_path, monkeypatch):
+    from kukkiri import mux
+
+    src = _source(tmp_path / "src.mp4", 2, ["-c:a", "aac"])
+    raw = _raw(src, tmp_path / "raw.h264")
+    part, kept = tmp_path / "out.mp4.part", tmp_path / "out.unfinished.mp4"
+    monkeypatch.setattr(mux.sys, "platform", "darwin")
+    worker = mux.GrowingMp4(src, part, 25, 2)
+    try:
+        # A replacement job takes over before the old encoder feeds any bytes.
+        if part.exists():
+            part.rename(kept)
+        part.write_bytes(b"new attempt")
+        worker.stdin.write(raw)
+    finally:
+        worker.close()
+    assert worker.error is None
+    assert part.read_bytes() == b"new attempt"
+    assert len(_streams_of(kept)["video"]) == 50
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires inherited file descriptors")
+def test_late_mac_worker_cannot_publish_over_new_live_stream(tmp_path, monkeypatch):
+    from kukkiri import mux
+
+    monkeypatch.setattr(mux.sys, "platform", "darwin")
+    src = _source(tmp_path / "src.mp4", 3, ["-c:a", "aac"])
+    raw = _raw(src, tmp_path / "video.h264")
+    dst, live = tmp_path / "out.mp4", tmp_path / "live"
+    old = LiveMuxer(src, dst, 25, 3, live_dir=live)
+    try:
+        # Release the parent's locks and publisher while the worker is
+        # still waiting for its first bytes, as after a parent crash.
+        old._resources.close()
+        new = LiveMuxer(src, dst, 25, 3, live_dir=live)
+        new.stdin.write(raw)
+        new.close()
+        before = {p.name: p.read_bytes() for p in live.iterdir()}
+        assert "seg_00000.m4s" in before and "index.m3u8" in before
+        old.stdin.write(raw[:len(raw) // 2])
+    finally:
+        old.growing.close(stopping=True)
+    assert {p.name: p.read_bytes() for p in live.iterdir()} == before
+
+
+def test_another_output_cannot_clear_an_active_live_directory(tmp_path):
+    src = _source(tmp_path / "src.mp4", 2, ["-c:a", "aac"])
+    raw = _raw(src, tmp_path / "video.h264")
+    live = tmp_path / "live"
+    first = LiveMuxer(src, tmp_path / "first.mp4", 25, 2, live_dir=live)
+    try:
+        second = LiveMuxer(src, tmp_path / "second.mp4", 25, 2, live_dir=live)
+        second.stdin.write(raw)
+        second.close()
+        assert (tmp_path / "second.mp4").exists()
+        assert second.new_files() == [] and not (live / "index.m3u8").exists()
+        first.stdin.write(raw)
+        first.close()
+        assert (live / "index.m3u8").exists()
+    finally:
+        first.kill()

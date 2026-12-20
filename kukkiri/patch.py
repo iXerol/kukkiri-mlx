@@ -8,7 +8,7 @@ from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path
 
-from kukkiri.errors import Explained, FFmpegError
+from kukkiri.errors import Explained, FFmpegError, SourceDecodeError
 from kukkiri.tools import tool
 
 FORMAT, VERSION = "kukkiri-patch", 1
@@ -146,26 +146,20 @@ class PatchWriter:
             raise FFmpegError(self._errors()) from None
         self.n += times
 
-    def close(self) -> None:
+    def finish_encoding(self) -> None:
         try:
             self._p.stdin.close()
         except OSError:
             pass
-        meta = self._coded.with_name(self.path.name + ".txt.part")
+        if self._p.wait() != 0:
+            raise FFmpegError(self._errors())
+
+    def close(self) -> None:
         try:
-            if self._p.wait() != 0:
-                raise FFmpegError(self._errors())
-            tag = json.dumps({"format": FORMAT, "version": VERSION, **self.meta, "frames": self.frames}, separators=(",", ":"))
-            meta.write_text(_ffmetadata({PATCH_TAG: tag}), encoding="utf-8")
-            r = subprocess.run([self.ffmpeg, "-y", "-loglevel", "error", "-nostdin", "-i", str(self._coded), "-f", "ffmetadata",
-                                "-i", str(meta), "-map", "0", "-c", "copy", "-map_metadata", "1", "-f", "matroska",
-                                str(self._part)], capture_output=True, encoding="utf-8", errors="replace")
-            if r.returncode != 0:
-                raise FFmpegError(f"the patch could not be finished ({r.returncode}): {r.stderr[-1000:]}")
-            self._part.replace(self.path)
+            self.finish_encoding()
+            mux_patch(self.path, self.meta, self.frames, self.ffmpeg, ["-i", str(self._coded)])
         finally:
-            for p in (self._coded, meta, self._part):
-                p.unlink(missing_ok=True)
+            self._coded.unlink(missing_ok=True)
 
     def _errors(self) -> str:
         rc = self._p.wait()
@@ -176,6 +170,23 @@ class PatchWriter:
         self._p.kill()
         self._p.wait()
         for p in (self._part, self._coded):
+            p.unlink(missing_ok=True)
+
+
+def mux_patch(path, metadata, frames, ffmpeg, inputs):
+    meta = path.with_name(path.name + ".txt.part")
+    part = path.with_name(path.name + ".part")
+    try:
+        tag = json.dumps({"format": FORMAT, "version": VERSION, **metadata, "frames": frames}, separators=(",", ":"))
+        meta.write_text(_ffmetadata({PATCH_TAG: tag}), encoding="utf-8")
+        r = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-nostdin", *inputs, "-f", "ffmetadata",
+                            "-i", str(meta), "-map", "0", "-c", "copy", "-map_metadata", "1", "-f", "matroska",
+                            str(part)], capture_output=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            raise FFmpegError(f"the patch could not be finished ({r.returncode}): {r.stderr[-1000:]}")
+        part.replace(path)
+    finally:
+        for p in (meta, part):
             p.unlink(missing_ok=True)
 
 
@@ -217,8 +228,8 @@ APPLY_QP = 16
 def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtitles: Path | None = None,
           progress=None) -> int:
     from kukkiri.mux import LiveMuxer, output_comment
-    from kukkiri.video_io import frame_rate_mode, probe
-    from kukkiri.video_io_sw import encoder_args
+    from kukkiri.video_io import frame_rate_mode, probe, visible_frames
+    from kukkiri.video_io_sw import check_decode, encoder_args
 
     original, patch, dst = Path(original), Path(patch), Path(dst)
     meta, n_out = read_patch(patch)
@@ -230,8 +241,6 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
     count = (f"{original.name} does not have the frames the patch was made from: " + "{} where the restore read {}. "
              "The patch cannot be applied to it")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    mux = LiveMuxer(original, dst, fps, n_out / fps, ffmpeg=ffmpeg, sar=info.get("sar"), size=(w, h),
-                    rotation=info.get("rotation", 0), subtitles=subtitles, comment=output_comment(meta))
     r = Fraction(fps).limit_denominator(1001)
     stamp = f"settb={r.denominator}/{r.numerator},setpts=N"
     graph = (f"[0:v]{stamp}[o];[1:v:0]{stamp}[c];[1:v:1]scale={w}:{h}:flags=bilinear,format=gray,{stamp}[m];"
@@ -241,11 +250,21 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
     lay = [ffmpeg, "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", f"{fps:.6f}",
            "-i", "-", "-i", str(patch), "-filter_complex", graph, "-map", "[v]", "-pix_fmt", "yuv420p",
            *frame_rate_mode(ffmpeg, "passthrough"), *enc, "-bf", "0", "-f", "h264", "-"]
-    read = [ffmpeg, "-loglevel", "error", "-noautorotate", "-i", str(original), "-map", "0:v:0",
+    read = [ffmpeg, "-loglevel", "error", "-xerror", "-noautorotate", "-i", str(original), "-map", "0:v:0",
             *frame_rate_mode(ffmpeg, "passthrough"), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]
-    errs = [tempfile.TemporaryFile(), tempfile.TemporaryFile()]
+    expected = visible_frames(original, info["nb_frames"])
+    mux = LiveMuxer(original, dst, fps, n_out / fps, ffmpeg=ffmpeg, sar=info.get("sar"), size=(w, h),
+                    rotation=info.get("rotation", 0), subtitles=subtitles, comment=output_comment(meta))
+    errs = []
     procs = []
+
+    def check_reader(got):
+        rc = procs[1].wait()
+        check_decode(original, got, expected, info["nb_frames"], info["fps"], rc, _tail(errs[1]))
+
     try:
+        for _ in range(2):
+            errs.append(tempfile.TemporaryFile())
         procs.append(subprocess.Popen(lay, stdin=subprocess.PIPE, stdout=mux.stdin, stderr=errs[0]))
         procs.append(subprocess.Popen(read, stdout=subprocess.PIPE, stderr=errs[1], bufsize=0))
         size, done, at, frame = w * h * 3 // 2, 0, 0, None
@@ -253,6 +272,7 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
             while at <= want:
                 buf = _read_exact(procs[1].stdout, size)
                 if buf is None:
+                    check_reader(at)
                     break
                 frame, at = buf, at + 1
             if frame is None:
@@ -269,15 +289,21 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
             more += 1
         if more > stride:
             raise PatchMismatch(count.format(f"more than {at + stride} frames", f"{at + stride - 1} at most"))
-        procs[1].kill()
+        check_reader(at + more)
         procs[0].stdin.close()
         if procs[0].wait() != 0:
             raise FFmpegError(f"could not lay the patch over {original.name} ({procs[0].returncode}): {_tail(errs[0])}")
         mux.close()
     except BaseException as e:
+        if isinstance(e, SourceDecodeError):
+            # Drain the encoder so the partial video includes buffered frames.
+            with suppress(OSError):
+                procs[0].stdin.close()
+            procs[0].wait()
         for p in procs:
             p.kill()
-        mux.kill()
+        # Frames composited with a mismatched patch are invalid.
+        mux.kill(discard=isinstance(e, PatchMismatch))
         if isinstance(e, OSError) and procs and procs[0].wait() != 0:
             raise FFmpegError(f"could not lay the patch over {original.name}: {_tail(errs[0])}") from e
         raise

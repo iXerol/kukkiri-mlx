@@ -58,6 +58,8 @@ def window(tmp_path, monkeypatch):
     w = gui.MainWindow()
     w.jobs = [gui.Job(tmp_path / "in.mp4", "", "", output=tmp_path / "out.mp4")]
     w.part = partial_path(w.jobs[0].output)
+    w._watch_id = "initial"
+    gui.watch_owner(w.part).write_text(w._watch_id)
     monkeypatch.setattr(w, "_watchable", lambda row: playlist_path(w.part) if row == 0 else None)
     w.opened = []
     monkeypatch.setattr(gui, "_open_with", lambda path, _window=0: w.opened.append(("open", path)))
@@ -96,3 +98,85 @@ def test_the_menu_opens_with_another_player_or_shows_the_file(window, monkeypatc
     assert window.watch_btn.menu().toolTipsVisible() and "VLC" in open_with.toolTip()
     window._watch(None, "open")
     assert len(window.opened) == 2
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_stop_distinguishes_partial_and_published_video(window, monkeypatch, published):
+    import time
+
+    window.current = 0
+    window.cancelled = True
+    window._done = False
+    window._began, window._paused_at = time.monotonic(), None
+
+    def set_status(row, status, *args, **kwargs):
+        window.jobs[row].status = status
+
+    monkeypatch.setattr(window, "_set", set_status)
+    monkeypatch.setattr(window, "_next", lambda: None)
+    window.part.write_bytes(b"restored frames")
+    staging = window.part.with_name("out.mp4.kukkiri-mux")
+    staging.mkdir()
+    (staging / ("remux-" + "a" * 32 + ".mp4")).write_bytes(b"interrupted faststart")
+    if published:
+        window.jobs[0].output.write_bytes(b"published")
+    window._finished(15, None)
+    assert not staging.exists()
+    window._clean_leftovers()
+    if published:
+        assert window.jobs[0].status == "Done"
+        assert window.jobs[0].output.read_bytes() == b"published"
+        assert not window.part.exists()
+    else:
+        assert window.jobs[0].status == "Stopped"
+        assert window.part.with_name("out.unfinished.mp4").read_bytes() == b"restored frames"
+
+
+@pytest.mark.parametrize("done", [True, False])
+def test_watch_cleanup_respects_another_restore(window, done):
+    from kukkiri.split import output_lock
+
+    window.part.write_bytes(b"other job")
+    with output_lock(window.jobs[0].output):
+        window._end_watch(0, done)
+    window._clean_leftovers()
+    assert window.part.read_bytes() == b"other job"
+
+
+def test_delayed_watch_cleanup_never_unlinks_a_replacement(window):
+    from types import SimpleNamespace
+
+    window.part.write_bytes(b"watched")
+    window._watch_index = SimpleNamespace(part=window.part, write=lambda *a, **kw: None)
+    window._watched.add(id(window.jobs[0]))
+    window._end_watch(0, True)
+    assert window.part.exists()
+    other = window.part.with_name("new.part")
+    other.write_bytes(b"new job")
+    other.replace(window.part)
+    window._clean_leftovers()
+    assert window.part.read_bytes() == b"new job"
+
+
+@pytest.mark.parametrize("done", [False, True])
+@pytest.mark.parametrize("replacement", ["cli", "gui"])
+def test_replacement_before_exit_callback_keeps_its_part(window, monkeypatch, done, replacement):
+    from kukkiri import mux
+
+    class InterruptedWorker:
+        stdin = None
+
+        def close(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(mux, "GrowingMp4", lambda *args: InterruptedWorker())
+    monkeypatch.delenv("KUKKIRI_WATCH_ID", raising=False)
+    if replacement == "gui":
+        monkeypatch.setenv("KUKKIRI_WATCH_ID", "next")
+    dst = window.jobs[0].output
+    with gui.output_lock(dst):
+        mux.LiveMuxer(window.jobs[0].src, dst, 25, 1, job_locked=True)
+        window.part.write_bytes(b"new job")
+    window._end_watch(0, done)
+    window._clean_leftovers()
+    assert window.part.read_bytes() == b"new job"

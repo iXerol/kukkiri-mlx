@@ -60,6 +60,23 @@ video VAE from [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/
 - Side-by-side VR supports both equirectangular and fisheye lenses.
 - kiyo-v4 uses about 3 GB of memory at 1080p and 9 GB at 4K; `--max-1080p` lowers that.
 
+#### Resume an interrupted Apple Silicon restore
+
+Both kiyo-v4 (MPS) and kiyo-ltx (MLX) use the same checkpoint format.
+Run the job again with the same input, output path, model and settings.
+The app and CLI save completed video segments about every two seconds of output
+in `<output>.kukkiri-resume/` next to the destination. The directory also holds
+patch segments when enabled, compressed detections and lossless model output
+needed for overlapping clips. Keep it private and allow extra disk space.
+The watchable `.part` file can be rebuilt from these segments.
+
+Each completed segment records its frame range and checksums in `index.json`.
+On restart, kukkiri discards the unfinished `pending/` segment, replays the
+encoded segments and reads the source again to reconstruct tracking from
+saved detections. It reuses unblended crops for overlap blending and, for
+kiyo-ltx, temporal conditioning. Only missing clips run through the model.
+The directory is removed after success. To start over, use `--restart` or remove the recovery directory while the job is stopped.
+
 #### Build a local Mac app
 
 See [macOS releases](packaging/macos/README.md) for the GitHub Actions build, Developer ID signing and notarization.
@@ -115,7 +132,19 @@ GPU decoder cannot read directly (AVI, WMV, MPEG-TS, ...) are converted to MP4 f
 
 Subtitles are kept. Image subtitles (e.g. Blu-ray) need an `.mkv` output: `-o restored.mkv`.
 
-The output can be played while it is written (`<name>.part`, renamed when done; in the app, **Watch** opens it in VLC).
+Use **Watch** in the app to play `<output>.part` in VLC while the restore runs.
+Only one restore can write to an output path at a time. The final file appears after muxing succeeds.
+
+The source compatibility check uses ffprobe. Damage can still surface during decoding.
+On a fatal source error, kukkiri stops without repairing the source or restarting the restore.
+For `restored.mp4`, look for completed video in `restored.unfinished.mp4` or a numbered
+copy such as `restored.unfinished.2.mp4`. If the file could not be moved, check
+`restored.mp4.part`. Keep any recovery directory for a later manual resume.
+
+For variable frame rate video, kukkiri uses presentation timestamps to place pictures
+on a constant output frame grid. It repeats or drops pictures as needed to preserve
+playback timing. The kiyo-ltx default caps that grid at 30 fps. Use `--keep-fps`
+to use the detected source rate instead.
 
 | Option | |
 |---|---|
