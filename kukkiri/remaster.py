@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import json
 import logging
@@ -21,7 +22,7 @@ from typing import Callable
 from kukkiri import device, limits
 from kukkiri.video_io import ENCODE_MAX_SIDE
 from kukkiri.device import Device
-from kukkiri.errors import Explained, FFmpegError, SourceTruncated
+from kukkiri.errors import Explained, FFmpegError, SourceDecodeError, SourceTruncated
 from kukkiri.timefmt import hms
 
 logger = logging.getLogger(__name__)
@@ -618,22 +619,25 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
                 break
             cuts, prev_hist = _cut_flags(batch, prev_hist, cut_tv)
             if vr:
-                from kukkiri.vr import detect_eyes
-
                 source_w[0] = batch[0].shape[1]
+
+            def detect():
                 token = limits.begin()
                 try:
                     with device.gpu_lock():
-                        per_frame = detect_eyes(detector, batch, batch_size=32, fisheye=fisheye)
+                        if vr:
+                            from kukkiri.vr import detect_eyes
+
+                            return detect_eyes(detector, batch, batch_size=32, fisheye=fisheye)
+                        return detector.detect_frames(batch, batch_size=32)
                 finally:
                     limits.end(token)
+
+            checkpoint = getattr(source, "checkpoint", None)
+            if checkpoint:
+                cuts, per_frame = checkpoint.detect(fi, batch, cuts, detect)
             else:
-                token = limits.begin()
-                try:
-                    with device.gpu_lock():
-                        per_frame = detector.detect_frames(batch, batch_size=32)
-                finally:
-                    limits.end(token)
+                per_frame = detect()
             for frame, cut, dets in zip(batch, cuts, per_frame):
                 dets = [d for d in dets if d.label in (MOSAIC_LABEL, FACE_LABEL)]
                 if fi >= len(source.pending):
@@ -692,11 +696,25 @@ def _uneven(video: Path, fps: float, n_frames: int, duration: float) -> bool:
 
 
 def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | None = None) -> tuple[float, int]:
-    from kukkiri.video_io import STANDARD_FPS, _cadence_fps, _dense_fps, plausible_fps
+    from kukkiri.video_io import STANDARD_FPS, _cadence_fps, _dense_fps, packet_times, plausible_fps, uniform_spacing
 
-    fps = float(info.get("fps") or 30.0)
+    nominal = float(info.get("fps") or 0.0)
+    average = float(info.get("avg_fps") or 0.0)
+    fps = nominal or average
     n_frames = int(info.get("nb_frames") or 0)
-    duration = float(info.get("video_duration") or 0)
+    # Container duration can include audio well past the final picture.
+    duration = float(info.get("stream_duration", info.get("video_duration")) or 0)
+    if not duration and video is not None:
+        pts = packet_times(video)
+        if len(pts) > 1 and pts[-1] > pts[0]:
+            duration = (pts[-1] - pts[0]) * len(pts) / (len(pts) - 1)
+    if not n_frames and video is not None:
+        n_frames = len(packet_times(video))
+        if not n_frames and average:
+            fps = average
+    if not duration and video is not None:
+        fps = _cadence_fps(video) or average or fps
+    fps = fps or (n_frames / duration if n_frames and duration else 30.0)
     real = plausible_fps(fps, n_frames, duration, video)
     if real != fps and video is not None and _cadence_fps(video) is None:
         own = fps if fps <= 1.05 * STANDARD_FPS[-1] else _dense_fps(video)
@@ -709,11 +727,45 @@ def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | N
         logger.warning(f"{name}: declares {fps:.3f} fps but holds {n_frames} frames over {hms(duration)}: "
                        f"stamping at {real:.3f}")
         fps = real
-    max_fps = cfg.max_fps if cfg.max_fps is not None else (30.0 if cfg.ltx else 0.0)
-    stride = 1
-    while max_fps and fps / stride > max_fps * 1.05:
-        stride += 1
+    limit = output_rate(fps, 1, cfg)
+    ratio = fps / limit
+    nearest = max(1, round(ratio))
+    stride = nearest if abs(ratio - nearest) <= 0.002 * nearest else max(1, int(ratio))
+    # A global stride would discard distinct frames in slower sections of VFR video.
+    if stride > 1 and video is not None and not uniform_spacing(video, fps):
+        stride = 1
     return fps, stride
+
+
+def output_rate(source_fps: float, stride: int, cfg: RemasterConfig) -> float:
+    limit = cfg.max_fps if cfg.max_fps is not None else (30.0 if cfg.ltx else 0.0)
+    sampled = source_fps / stride
+    return min(sampled, limit) if limit else sampled
+
+
+def frame_schedule(video: Path, info: dict, cfg: RemasterConfig, original: Path | None = None):
+    from kukkiri.video_io import frame_repeats, packet_times, probe, same_timeline, visible_frames
+
+    count = visible_frames(video, int(info.get("nb_frames") or 0)) or len(packet_times(video))
+    # Remuxing can change r_frame_rate, but it can also repair TS timestamp
+    # jumps. Do not reintroduce gaps removed from both audio and video.
+    if original is not None and original.resolve() != video.resolve():
+        pts = packet_times(original)
+        if count and len(pts) == count and same_timeline(pts, packet_times(video)):
+            video = original
+            source = probe(original)
+            info = dict(source, stream_duration=source["stream_duration"] or info.get("stream_duration"))
+    info = dict(info, nb_frames=count)
+
+    source_fps, stride = stream_rate(info, cfg, video.name, video)
+    fps = output_rate(source_fps, stride, cfg)
+    duration = float(info.get("stream_duration") or 0)
+    repeats = frame_repeats(video, fps, count, duration, stride, source_fps)
+    # Checkpoints address sampled frames. A different mapping would silently
+    # replay the saved bytes at the wrong speed or with different source frames.
+    digest = hashlib.sha256(json.dumps(repeats, separators=(",", ":")).encode()).hexdigest() if repeats else None
+    timing = dict(source_fps=source_fps, fps=fps, stride=stride, frames=count, repeats=digest)
+    return timing, repeats
 
 
 def _eta_s(done: int, n_frames: int, since_first_s: float) -> float | None:
@@ -768,29 +820,8 @@ def _passes_after_oom(restore, live_dir=None):
 
 
 def remaster(src: str | Path, dst: str | Path, weights_dir: str | Path, **kwargs) -> RemasterResult:
-    try:
-        return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
-    except SourceTruncated as e:
-        logger.warning(f"{e}: retrying from a repaired copy")
-        expected, fps = e.expected, e.fps
-    from kukkiri.video_io import probe
-    from kukkiri.video_io_gpu import repair_source
-
-    work = Path(tempfile.mkdtemp(prefix="repair_", dir=str(kwargs["scratch"]) if kwargs.get("scratch") else None))
-    try:
-        repaired = repair_source(Path(src), work, ffmpeg=kwargs.get("ffmpeg", "ffmpeg"))
-        got = int(probe(repaired).get("nb_frames") or 0)
-        if got < expected - max(2, round(fps)):
-            raise SourceTruncated(got, expected, fps)
-        if kwargs.get("patch"):
-            logger.warning("no patch file is written for a damaged video: it is restored from a repaired copy")
-        again = {**kwargs, "original": kwargs.get("original") or src, "patch": None}
-        r = _passes_after_oom(lambda: _remaster_once(repaired, dst, weights_dir, **again), kwargs.get("live_dir"))
-        if kwargs.get("patch"):
-            _drop_stale_patch(kwargs["patch"])
-        return r
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    kwargs.setdefault("config", RemasterConfig())
+    return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
 
 
 def _patch_refusal(src: Path, cfg: RemasterConfig, copy: bool, section: bool, ffmpeg: str = "ffmpeg") -> str | None:
@@ -899,12 +930,27 @@ def sweep_stale_work(root: Path | None = None) -> None:
 
 
 def _remaster_once(*args, **kwargs) -> RemasterResult:
-    before = set(_HELD)
-    try:
-        return _restore_once(*args, **kwargs)
-    finally:
-        for work in set(_HELD) - before:
-            _remove_work(work)
+    cfg = kwargs.get("config")
+    restart = kwargs.pop("restart", False)
+    resume_source = kwargs.pop("resume_source", None)
+    section = kwargs.pop("resume_section", None)
+    src, dst, weights = args
+    job_locked = kwargs.pop("job_locked", False)
+    with contextlib.ExitStack() as cleanup:
+        if not kwargs.get("part") and not job_locked:
+            if cfg and device.pick() is Device.MPS and not kwargs.get("original"):
+                from kukkiri.resume import session
+
+                kwargs["checkpoint"] = cleanup.enter_context(session(
+                    Path(dst), Path(resume_source or src), cfg, kwargs.get("threshold"), Path(weights),
+                    kwargs.get("patch"), section, restart))
+            else:
+                from kukkiri.split import output_lock
+
+                cleanup.enter_context(output_lock(Path(dst)))
+        work = _make_work(kwargs.pop("scratch", None))
+        cleanup.callback(_remove_work, work)
+        return _restore_once(*args, **kwargs, work=work, cleanup=cleanup)
 
 
 def _restore_once(
@@ -916,7 +962,8 @@ def _restore_once(
     threshold: float | None = None,
     ffmpeg: str = "ffmpeg",
     progress: ProgressCallback | None = None,
-    scratch: str | Path | None = None,
+    work: Path,
+    cleanup: contextlib.ExitStack,
     live_dir: str | Path | None = None,
     on_live_file: LiveCallback | None = None,
     original: str | Path | None = None,
@@ -924,16 +971,18 @@ def _restore_once(
     part: bool = False,
     subtitles: str | Path | None = None,
     patch: str | Path | None = None,
+    checkpoint=None,
+    expected_timing=None,
 ) -> RemasterResult:
     _reset_auto_env()
-    from kukkiri.mux import LiveMuxer, fragment_idr_period, output_comment
+    from kukkiri.mux import FRAGMENT_S, LiveMuxer, fragment_idr_period, output_comment
     from kukkiri.geometry import CLIP
     from kukkiri.streaming import (
         CANVAS_SIZE,
         JobSource,
         restore_stream,
     )
-    from kukkiri.video_io import frame_repeats, plausible_fps, probe
+    from kukkiri.video_io import probe
     from kukkiri.video_io_gpu import (
         GpuVideoWriter,
         SharedFrameStore,
@@ -952,13 +1001,18 @@ def _restore_once(
             raise Explained(why)
         if why:
             patch = _no_patch(patch, why)
-    work = _make_work(scratch)
     readable = gpu_readable_source(src, work, ffmpeg=ffmpeg)
     info = probe(readable)
     input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
+    timeline = Path(original) if part and original else src
     src = readable
-    fps, stride = stream_rate(info, cfg, src.name, src)
-    n_frames = int(info.get("nb_frames") or 0)
+    timing, repeats = frame_schedule(src, info, cfg, timeline)
+    if checkpoint:
+        checkpoint.check_timing(timing)
+    if expected_timing is not None and expected_timing != timing:
+        raise Explained("The worker read different video timing. Check the source before resuming.")
+    source_fps, fps, stride = timing["source_fps"], timing["fps"], timing["stride"]
+    n_frames = timing["frames"]
     height = int(info.get("height") or 0)
     window = max(CLIP, min_length - 1) + gap + 32
     if cfg.ltx and device.pick() is Device.MPS:
@@ -997,7 +1051,7 @@ def _restore_once(
         _kiyo_small_gpu(cfg)
         detector, restorer = _load_models(weights_dir, cfg, threshold, batch, _above_1080p(info, cfg))
     logger.info(
-        f"remaster {src.name}: {n_frames} frames @ {fps:.3f} fps, {height}p, thr {threshold}, batch {batch}"
+        f"remaster {src.name}: {n_frames} frames @ {source_fps:.3f} fps, {height}p, thr {threshold}, batch {batch}"
     )
     width = int(info.get("width") or 0)
     if not cfg.vr and not cfg.full_frame and height >= 960 and width == 2 * height:
@@ -1009,9 +1063,9 @@ def _restore_once(
     scale_to = None if cfg.vr else _output_size(height, int(info.get("width") or 0), cfg.max_pixels)
     if patch and scale_to:
         patch = _no_patch(patch, "it is restored at a smaller size than its own")
-    if stride > 1:
-        logger.info(f"{fps:.3f} fps source: restoring 1 frame in {stride} ({fps / stride:.3f} fps out)")
-        fps, n_frames = fps / stride, -(-n_frames // stride)
+    if fps != source_fps:
+        logger.info(f"{source_fps:.3f} fps source: restoring 1 frame in {stride} ({fps:.3f} fps out)")
+    n_frames = -(-n_frames // stride)
     rng = {"start": frame_range[0], "end": frame_range[1]} if frame_range else {}
     capped = None
     try:
@@ -1032,17 +1086,11 @@ def _restore_once(
             raise
         import PyNvVideoCodec as nvc
 
-        _remove_work(work)
         if not isinstance(e, nvc.PyNvVCException):
             raise
         logger.warning(f"{src.name}: GPU decoder cannot open the source: {' | '.join(str(e).strip().splitlines()[:3])}")
         raise SourceTruncated(0, n_frames, fps) from e
-    n_all = n_frames
     n_frames = len(frames) if frame_range else n_frames or len(frames)
-    try:
-        repeats = frame_repeats(src, fps, int(info.get("nb_frames") or 0), float(info.get("duration") or 0), stride)
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        repeats = None
     if repeats and frame_range:
         repeats = repeats[-(-frame_range[0] // stride) : -(-frame_range[1] // stride)]
     n_out = sum(repeats) if repeats else n_frames
@@ -1062,10 +1110,12 @@ def _restore_once(
     logger.info(f"encode: source {(input_bitrate or 0) / 1e6:.2f} Mbps -> cap {cap / 1e6 if cap else None} Mbps")
     dst.parent.mkdir(parents=True, exist_ok=True)
     mux = _RawPart(dst) if part else LiveMuxer(
-        src, dst, fps, n_out / fps, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
+        src, dst, fps, n_out / fps, job_locked=True, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
         sar=info.get("sar"), size=(frames.hw[1], frames.hw[0]), rotation=info.get("rotation", 0), codec=cfg.codec,
         subtitles=subtitles, comment=output_comment(made_with(cfg, weights_dir)),
     )
+    if not part:
+        cleanup.callback(mux.kill)
     idr_period = mux.idr_period(fps) if live_dir else fragment_idr_period(fps)
     if part and not idr_period:
         idr_period = LiveMuxer.idr_period(fps)
@@ -1078,17 +1128,28 @@ def _restore_once(
             )
         except Exception as e:
             logger.warning(f"the GPU video encoder did not open, encoding with ffmpeg on the CPU (slower): {e}")
-    if writer is None:
+    if writer is None and not checkpoint:
         writer = FfmpegVideoWriter(frames.hw[1], frames.hw[0], fps, qp, mux.stdin, max_bitrate=cap, idr_period=idr_period,
                                    ffmpeg=ffmpeg, codec=cfg.codec)
-    patcher = None
+    patcher = patch_options = None
+    patch_failed: list[str] = []
     if patch:
         from kukkiri.patch import FFMPEG_READER, GPU_READER, PatchWriter, identity, pack_repeats
 
-        patcher = PatchWriter(Path(patch), frames.hw[1], frames.hw[0], fps, {
+        patch_options = dict(path=Path(patch), width=frames.hw[1], height=frames.hw[0], fps=fps, meta={
             **made_with(cfg, weights_dir), "source": identity(src), "fps": fps, "stride": stride, "repeats": pack_repeats(repeats),
             "reader": FFMPEG_READER if isinstance(frames, FfmpegFrameStore) else GPU_READER}, ffmpeg=ffmpeg)
-    done = 0
+        if not checkpoint:
+            patcher = PatchWriter(**patch_options)
+    resumed = checkpoint.start if checkpoint else 0
+    if checkpoint:
+        from kukkiri.resume import SegmentWriter
+
+        video = dict(width=frames.hw[1], height=frames.hw[0], fps=fps, qp=qp, max_bitrate=cap, ffmpeg=ffmpeg, codec=cfg.codec)
+        writer = SegmentWriter(checkpoint, mux.stdin, max(1, round(FRAGMENT_S * fps)), video, patch_options, patch_failed)
+        if patch_options:
+            patcher = writer
+    done = resumed
     span = [0.0, 100.0]
     last = [0.0]
     first = [0.0]
@@ -1098,35 +1159,55 @@ def _restore_once(
             for path in mux.new_files():
                 on_live_file(path)
 
+    def output_copies(fi):
+        if repeats and fi < len(repeats):
+            return repeats[fi]
+        if fps < source_fps / stride:
+            ratio = fps * stride / source_fps
+            return int((fi + 1) * ratio + 0.5) - int(fi * ratio + 0.5)
+        return 1
+
     def sink(fi, f):
         nonlocal done
-        for _ in range(repeats[fi] if repeats and fi < len(repeats) else 1):
-            writer.write(f)
+        times = output_copies(fi)
+        if checkpoint:
+            writer.write_frame(f, times)
+        else:
+            for _ in range(times):
+                writer.write(f)
         done += 1
         now = time.time()
-        if done == 1:
+        if done == resumed + 1:
             first[0] = now
         if now - last[0] > 2:
             last[0] = now
             publish_live()
             if progress and n_frames:
-                eta = _eta_s(done, n_frames, now - first[0])
+                eta = _eta_s(done - resumed, n_frames - resumed, now - first[0])
                 pct = span[0] + (span[1] - span[0]) * done / n_frames
                 progress(ProgressEvent(pct, "remaster", done, n_frames, eta))
-
-    patch_failed: list[str] = []
 
     def layer_sink(fi, layer):
         if patch_failed:
             return
+        if checkpoint:
+            writer.begin()
         try:
-            patcher.write(layer, repeats[fi] if repeats and fi < len(repeats) else 1)
+            write = patcher.write_layer if checkpoint else patcher.write
+            write(layer, output_copies(fi))
         except (OSError, FFmpegError) as e:
             patch_failed.append(str(e))
-            patcher.abort()
+            if checkpoint:
+                patcher.abort_layer()
+            else:
+                patcher.abort()
 
     source = producer = None
     try:
+        if checkpoint:
+            writer.replay()
+            if progress and resumed and n_frames:
+                progress(ProgressEvent(100 * resumed / n_frames, "remaster", resumed, n_frames))
         if detector and detector.trt and not hasattr(detector, "_trt_ctx"):
             detector._trt_init()
         pstats = {"n_frames": 0, "n_detections": 0, "n_tracks": 0, "tracks": []}
@@ -1134,7 +1215,7 @@ def _restore_once(
         if cfg.full_frame:
             from kukkiri import full_frame
 
-            pstats["n_frames"] = full_frame.restore(frames, ltx, sink)
+            pstats["n_frames"] = full_frame.restore(frames, ltx, sink, checkpoint=checkpoint)
             touched, source, producer = range(pstats["n_frames"]), None, None
         elif getattr(restorer, "make_ltx", None) is not None:
             from kukkiri import staged
@@ -1220,6 +1301,7 @@ def _restore_once(
                 health.set_progress("warming LTX up (the first run compiles)")
                 restorer.ltx.warm(CLIP)
             source = JobSource(len(frames), maxsize=256)
+            source.checkpoint = checkpoint
             producer = threading.Thread(
                 target=_produce_jobs, args=(detector, frames, source, gap, min_length, pstats, cfg.cut_tv, cfg.vr,
                                             fisheye), daemon=True
@@ -1234,7 +1316,12 @@ def _restore_once(
             raise pstats["error"]
         if n_frames and pstats["n_frames"] < n_frames - max(2, round(fps)):
             raise SourceTruncated(pstats["n_frames"], n_frames, fps)
-        writer.close()
+        if checkpoint:
+            if done != pstats["n_frames"]:
+                raise Explained("Frame count changed during recovery. Start over with --restart.")
+            writer.commit()
+        else:
+            writer.close()
         _uncap(capped)
     except BaseException as e:
         logger.error(
@@ -1249,13 +1336,24 @@ def _restore_once(
             source.abort()
         if producer is not None:
             producer.join(timeout=30)
-        writer.abort()
-        if patcher and not patch_failed:
+        if isinstance(e, SourceDecodeError):
+            # The decoder has stopped, but the encoder can still finish the
+            # pictures already accepted, including a short recovery segment.
+            try:
+                if checkpoint:
+                    writer.commit()
+                else:
+                    writer.close()
+            except Exception as error:
+                logger.warning("Could not flush the partial video: %s", error)
+                writer.abort()
+        else:
+            writer.abort()
+        if patcher and not patch_failed and not checkpoint:
             patcher.abort()
         why = mux.failure()
         mux.kill()
-        _remove_work(work)
-        if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceTruncated):
+        if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceDecodeError):
             raise RuntimeError(why) from e
         raise
     remaster_s = time.time() - t2
@@ -1278,12 +1376,11 @@ def _restore_once(
     try:
         mux.close()
     except BaseException:
-        if patcher and not patch_failed:
+        if patcher and not patch_failed and not checkpoint:
             patcher.abort()
         raise
-    patch_written = _finish_patch(patcher, patch_failed, int(info.get("nb_frames") or 0), stride) if patcher else ""
+    patch_written = _finish_patch(patcher, patch_failed, timing["frames"], stride) if patcher else ""
     publish_live()
-    _remove_work(work)
     if progress:
         progress(ProgressEvent(100.0, "remux", n_frames, n_frames, 0.0))
     return RemasterResult(

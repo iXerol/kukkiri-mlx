@@ -153,10 +153,10 @@ def test_a_restore_that_fails_early_leaves_no_folder(tmp_path, monkeypatch):
     from kukkiri import remaster
 
     def fail(*a, **k):
-        remaster._make_work(tmp_path)
+        assert k["work"].is_dir()
         raise RuntimeError("could not load the models")
 
     monkeypatch.setattr(remaster, "_restore_once", fail)
     with pytest.raises(RuntimeError):
-        remaster._remaster_once("in.mp4", "out.mp4", tmp_path)
+        remaster._remaster_once("in.mp4", tmp_path / "out.mp4", tmp_path, scratch=tmp_path)
     assert not list(tmp_path.glob("kukkiri_*")) and not remaster._HELD

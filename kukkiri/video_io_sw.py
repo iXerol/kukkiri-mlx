@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 import tempfile
@@ -11,31 +10,21 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from kukkiri.errors import FFmpegError, SourceTruncated
-from kukkiri.tools import tool
-from kukkiri.video_io import FROM_BGR, TO_BGR, frame_rate_mode, probe
+from kukkiri.errors import FFmpegError, SourceDecodeError, SourceTruncated
+from kukkiri.video_io import FROM_BGR, TO_BGR, frame_rate_mode, packet_times, probe, short_tail, visible_frames
 from kukkiri.video_io_gpu import VBR_PEAK, SharedFrameStore
 
-TAIL_S = 3.0
-REORDERED = 2
 
-
-def _lost_at_end(video: Path, lost: int, fps: float) -> bool:
-    try:
-        length = probe(video)["video_duration"]
-        for part in (["-read_intervals", f"{max(0.0, length - TAIL_S):.3f}%+{length + 1:.3f}"], []):
-            proc = subprocess.run([tool("ffprobe"), "-v", "quiet", "-select_streams", "v:0", *part, "-show_entries",
-                                   "frame=best_effort_timestamp_time:stream=start_time", "-of", "json", str(video)],
-                                  capture_output=True, encoding="utf-8", errors="replace")
-            j = json.loads(proc.stdout, strict=False)
-            times = sorted(float(f["best_effort_timestamp_time"]) for f in j.get("frames", []))
-            if times:
-                break
-        n = round((float(j["streams"][0]["start_time"]) + length - times[0]) * fps)
-    except (OSError, FFmpegError, ValueError, LookupError):
-        return False
-    missing = set(range(n)) - {round((t - times[0]) * fps) for t in times}
-    return len(times) + lost == n and len(missing) == lost and min(missing) >= n - lost - REORDERED
+def check_decode(video: Path, got: int, expected: int, declared: int, fps: float, rc: int, why: str) -> None:
+    if not got:
+        raise SourceDecodeError(f"no frames could be read from {video.name} ({rc}): {why}")
+    lost = expected - got
+    if (rc or why or declared) and lost > 0:
+        if declared and lost <= 2 and short_tail(video, got):
+            return
+        raise SourceTruncated(got, expected, fps, why.strip())
+    if rc:
+        raise SourceDecodeError(f"ffmpeg decoder ended ({rc}): {why}")
 
 
 class FfmpegFrameStore(SharedFrameStore):
@@ -46,11 +35,13 @@ class FfmpegFrameStore(SharedFrameStore):
         info = probe(video)
         self.video, self.ffmpeg, self.stride, self.device, self.batch = video, ffmpeg, stride, "cpu", batch
         self._src_hw = self.hw = (info["height"], info["width"])
-        self._expected, self._src_fps = info["nb_frames"], info["fps"]
-        total = info["nb_frames"] or round(info["fps"] * info["duration"])
+        self._declared = info["nb_frames"]
+        self._expected = visible_frames(video, self._declared) or len(packet_times(video))
+        self._src_fps = info["fps"] or info.get("avg_fps") or 0.0
+        total = self._expected or round(self._src_fps * info["video_duration"])
         self._first, self._end = -(-start // stride) * stride, end
         self.n = len(range(self._first, total if end is None else end, stride))
-        self.fps = info["fps"] / stride
+        self.fps = self._src_fps / stride
         self.scale_to = None if scale_to is None or tuple(scale_to) == self.hw else tuple(scale_to)
         if self.scale_to is not None:
             self.hw = self.scale_to
@@ -64,7 +55,8 @@ class FfmpegFrameStore(SharedFrameStore):
     def _batches(self):
         h, w = self._src_hw
         hw = ["-hwaccel", "videotoolbox"] if sys.platform == "darwin" else []
-        cmd = [self.ffmpeg, "-loglevel", "error", *hw, "-noautorotate", "-i", str(self.video), "-map", "0:v:0",
+        # A decoder can conceal a corrupt picture and still return the declared count.
+        cmd = [self.ffmpeg, "-loglevel", "error", "-xerror", *hw, "-noautorotate", "-i", str(self.video), "-map", "0:v:0",
                *frame_rate_mode(self.ffmpeg, "passthrough"), "-vf", TO_BGR, "-f", "rawvideo", "-"]
         err = tempfile.TemporaryFile()
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, bufsize=0)
@@ -87,11 +79,7 @@ class FfmpegFrameStore(SharedFrameStore):
             rc = p.wait()
             err.seek(0)
             why = err.read().decode(errors="replace")[-2000:]
-            if not got:
-                raise FFmpegError(f"no frames could be read from {self.video.name} ({rc}): {why}")
-            lost = self._expected - got
-            if (rc or why) and lost > 0 and not (lost <= 2 and _lost_at_end(self.video, lost, self._src_fps)):
-                raise SourceTruncated(got, self._expected, self._src_fps)
+            check_decode(self.video, got, self._expected, self._declared, self._src_fps, rc, why)
         finally:
             if p.poll() is None:
                 p.kill()

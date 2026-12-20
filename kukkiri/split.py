@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 SEARCH_S = (30.0, 120.0)
@@ -132,6 +133,16 @@ def _unlock(job: Path, f) -> None:
             pass
 
 
+@contextmanager
+def output_lock(dst: Path):
+    job = job_dir(dst)
+    held = _lock(job)
+    try:
+        yield
+    finally:
+        _unlock(job, held)
+
+
 def _clear(job: Path) -> None:
     import shutil
 
@@ -250,7 +261,7 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
         try:
             r = _remaster_once(meta["readable"], out, weights_dir, config=cfg, threshold=meta["identity"]["threshold"],
                                ffmpeg=ffmpeg, progress=progress, frame_range=(a, b), part=True,
-                               original=meta["cap_source"])
+                               original=meta["cap_source"], expected_timing=meta["timing"])
             if r.frames != want and not _short_end_ok(r.frames, want, i, meta):
                 raise SourceTruncated(r.frames, want, meta["fps"])
         except SourceTruncated as e:
@@ -298,13 +309,6 @@ class _InPasses(Exception):
     pass
 
 
-class _Truncated(Exception):
-
-    def __init__(self, expected: int):
-        super().__init__(expected)
-        self.expected = expected
-
-
 def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minutes: float = 10.0,
                    threshold: float | None = None, ffmpeg: str = "ffmpeg", progress=None, original=None,
                    section=None, restart: bool = False, subtitles=None, live_dir=None, **_):
@@ -329,35 +333,25 @@ def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minut
         job.mkdir(exist_ok=True)
         if restart:
             _clear(job)
-        def once(repaired):
-            try:
-                return _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
-                                   section, repaired=repaired, subtitles=subtitles, live_dir=live_dir)
-            except _InPasses:
-                print("kiyo-ltx ran out of GPU memory in one pass: going on in passes", file=sys.stderr, flush=True)
-                os.environ["KUKKIRI_LTX_STAGED"] = "1"
-                os.environ.setdefault("KUKKIRI_LTX_RESIDENT_BLOCKS", "0")
-                return _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
-                                   section, repaired=repaired, subtitles=subtitles, live_dir=live_dir)
+        def once():
+            return _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
+                               section, subtitles=subtitles, live_dir=live_dir)
 
         try:
-            r = once(None)
-        except _Truncated as t:
-            print("a part ended early (a damaged source): restoring again from a repaired copy", file=sys.stderr,
-                  flush=True)
-            r = once(t.expected)
+            r = once()
+        except _InPasses:
+            print("kiyo-ltx ran out of GPU memory in one pass: going on in passes", file=sys.stderr, flush=True)
+            os.environ["KUKKIRI_LTX_STAGED"] = "1"
+            os.environ.setdefault("KUKKIRI_LTX_RESIDENT_BLOCKS", "0")
+            r = once()
         shutil.rmtree(job, ignore_errors=True)
         return r
-    except BaseException:
-        if held is None:
-            Path(dst).unlink(missing_ok=True)
-        raise
     finally:
         _unlock(job, lock)
 
 
 def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpeg, progress, original, section,
-                repaired: int | None, subtitles=None, live_dir=None):
+                subtitles=None, live_dir=None):
     import json
     import shutil
     import subprocess
@@ -366,9 +360,9 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
 
     from kukkiri.device import nvidia
     from kukkiri.mux import LiveMuxer, output_comment
-    from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, made_with, remaster, stream_rate
-    from kukkiri.video_io import frame_repeats, probe
-    from kukkiri.video_io_gpu import gpu_readable_source, repair_source
+    from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, frame_schedule, made_with, remaster
+    from kukkiri.video_io import probe
+    from kukkiri.video_io_gpu import gpu_readable_source
 
     if not nvidia():
         raise RuntimeError("--gpus needs NVIDIA GPUs (a restore is not split across AMD GPUs yet)")
@@ -391,7 +385,9 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
         meta = None
     if meta is None:
         _clear(job)
-    if meta is not None and (meta.get("identity") != ident or (repaired is not None and not meta.get("repaired"))):
+    if meta and meta.get("repaired"):
+        raise Explained("Saved parts use a repaired copy. Choose another output or use --restart.")
+    if meta is not None and meta.get("identity") != ident:
         _clear(job)
         meta = None
     if progress:
@@ -406,36 +402,32 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             if not base.exists():
                 shutil.copyfile(src, job / "section.mp4.tmp")
                 (job / "section.mp4.tmp").replace(base)
-        if repaired is not None or (meta is not None and meta.get("repaired")):
-            base = repair_source(base, job, ffmpeg=ffmpeg)
         readable = Path(gpu_readable_source(base, job, ffmpeg=ffmpeg)).resolve()
     info = probe(readable)
-    fps, stride = stream_rate(info, cfg, given.name, readable)
-    n_src = int(info.get("nb_frames") or 0)
-    if repaired is not None and n_src < repaired - max(2, round(fps)):
-        from kukkiri.errors import SourceTruncated
-
-        raise SourceTruncated(n_src, repaired, fps)
-    if not n_src:
+    timeline = job / "section.mp4" if section is not None else given
+    timing, repeats = frame_schedule(readable, info, cfg, timeline)
+    if meta is not None and meta.get("timing") != timing:
+        raise Explained("Saved parts have missing or incompatible video timing. "
+                        "Choose another output or use --restart to discard them.")
+    fps, fps_out, stride = timing["source_fps"], timing["fps"], timing["stride"]
+    n_src = timing["frames"]
+    if not info.get("nb_frames") or not n_src:
         _clear(job)
         return remaster(src, dst, weights_dir, config=cfg, threshold=threshold, ffmpeg=ffmpeg, progress=progress,
-                        subtitles=subtitles, live_dir=live_dir, **({"original": original} if original else {}))
+                        subtitles=subtitles, live_dir=live_dir, job_locked=True, **({"original": original} if original else {}))
     height, width = int(info.get("height") or 0), int(info.get("width") or 0)
     scale_to = None if cfg.vr else _output_size(height, width, cfg.max_pixels)
     if meta is None:
         n_parts = max(len(gpus), round(n_src / fps / 60 / part_minutes))
         bounds = plan(readable, n_parts, fps, n_src, cfg.cut_tv, stride, scale_to)
-        meta = {"identity": ident, "readable": str(readable), "parts": [list(b) for b in bounds],
-                "repaired": repaired is not None}
+        meta = {"identity": ident, "readable": str(readable), "parts": [list(b) for b in bounds]}
     elif meta["readable"] != str(readable):
         meta["readable"] = str(readable)
-    meta["cap_source"] = str((job / "section.mp4").resolve()) if section is not None else str(given.resolve())
-    meta["fps"], meta["stride"] = fps, stride
+    meta["cap_source"] = str(timeline.resolve())
+    meta["fps"], meta["stride"], meta["timing"] = fps, stride, timing
     _write_json(meta_path, meta)
     bounds = meta["parts"]
     _check_disk(dst, given, job)
-    fps_out = fps / stride
-    repeats = frame_repeats(readable, fps_out, n_src, float(info.get("duration") or 0), stride)
 
     def n_kept(a: int, b: int) -> int:
         return len(range(-(-a // stride) * stride, b, stride))
@@ -574,8 +566,8 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                 while True:
                     ended = finished[i].wait(timeout=0.5)
                     if errors:
-                        if truncated and repaired is None:
-                            raise _Truncated(n_src)
+                        if truncated:
+                            raise RuntimeError(errors[0])
                         if in_passes and os.environ.get("KUKKIRI_LTX_STAGED") is None:
                             raise _InPasses()
                         raise RuntimeError(errors[0])
@@ -589,7 +581,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                     if f is None and path.exists():
                         f = open(path, "rb")
                     if mux is None and held and r:
-                        mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, ffmpeg=ffmpeg, sar=info.get("sar"),
+                        mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, job_locked=True, ffmpeg=ffmpeg, sar=info.get("sar"),
                                         size=(r["width"], r["height"]), rotation=info.get("rotation", 0),
                                         codec=cfg.codec, subtitles=subtitles, comment=comment, live_dir=live_dir)
                         mux_size = (r["width"], r["height"])
@@ -605,7 +597,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                             held.append(data)
                             size = (r["width"], r["height"]) if r else _stream_size(path) if fed >= 1 << 18 else None
                             if size:
-                                mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, ffmpeg=ffmpeg,
+                                mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, job_locked=True, ffmpeg=ffmpeg,
                                                 sar=info.get("sar"), size=size, rotation=info.get("rotation", 0),
                                                 codec=cfg.codec, subtitles=subtitles, comment=comment, live_dir=live_dir)
                                 mux_size = size

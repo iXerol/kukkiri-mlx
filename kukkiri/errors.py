@@ -9,12 +9,17 @@ class FFmpegError(Exception):
     pass
 
 
-class SourceTruncated(FFmpegError):
+class SourceDecodeError(FFmpegError):
+    pass
 
-    def __init__(self, decoded: int, expected: int, fps: float):
+
+class SourceTruncated(SourceDecodeError):
+
+    def __init__(self, decoded: int, expected: int, fps: float, detail: str = ""):
         self.decoded, self.expected, self.fps = decoded, expected, fps
         at = hms(decoded / fps) if fps else f"frame {decoded}"
-        super().__init__(f"source unreadable after {at} ({decoded} of {expected} frames decoded)")
+        message = f"source unreadable after {at} ({decoded} of {expected} frames decoded)"
+        super().__init__(f"{message}: {detail}" if detail else message)
 
 
 class NotEnoughDisk(OSError):

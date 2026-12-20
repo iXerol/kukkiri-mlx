@@ -4,11 +4,14 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
+from contextlib import ExitStack, contextmanager
 from fractions import Fraction
 from pathlib import Path
 
@@ -51,6 +54,10 @@ def partial_path(dst: Path) -> Path:
     return Path(dst).with_name(Path(dst).name + ".part")
 
 
+def watch_owner(part: Path) -> Path:
+    return part.with_name(part.name + ".kukkiri-watch")
+
+
 def _unlink(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
@@ -85,6 +92,66 @@ def clear_live(live_dir: Path) -> None:
     for pattern in LIVE_FILES:
         for path in live_dir.glob(pattern):
             _unlink(path)
+
+
+@contextmanager
+def _live_stage(live: Path):
+    # Only the parent holding the output lock may publish HLS files. A child
+    # surviving a crash can still finish writes in its own private directory.
+    for old in live.glob(".kukkiri-hls-*"):
+        if re.fullmatch(r"\.kukkiri-hls-[0-9a-f]{32}", old.name) and old.is_dir() and not old.is_symlink():
+            try:
+                clear_live(old)
+                old.rmdir()
+            except OSError:
+                pass
+    stage = live / f".kukkiri-hls-{uuid.uuid4().hex}"
+    stage.mkdir(mode=0o700)
+    stop = threading.Event()
+
+    def publish():
+        playlist = stage / "index.m3u8"
+        previous = None
+        count = 0
+        try:
+            while True:
+                finished = stop.wait(0.1)
+                if playlist.exists():
+                    stat = playlist.stat()
+                    version = stat.st_ino, stat.st_mtime_ns, stat.st_size
+                    if version != previous:
+                        data = playlist.read_bytes()
+                        # FFmpeg replaces the playlist only after closing each
+                        # listed segment. Keep its private copy for resumable stops.
+                        if not previous:
+                            (stage / "init.mp4").replace(live / "init.mp4")
+                        total = data.count(b"#EXTINF:")
+                        while count < total:
+                            name = f"seg_{count:05d}.m4s"
+                            (stage / name).replace(live / name)
+                            count += 1
+                        tmp = live / "index.m3u8.tmp"
+                        tmp.write_bytes(data)
+                        tmp.replace(live / "index.m3u8")
+                        previous = version
+                if finished:
+                    return
+        except OSError as error:
+            logger.warning(f"the live stream stopped: {error!r}; the restore goes on")
+
+    thread = threading.Thread(target=publish, daemon=True)
+    thread.start()
+    try:
+        yield stage
+    finally:
+        stop.set()
+        thread.join()
+        if stage.exists():
+            try:
+                clear_live(stage)
+                stage.rmdir()
+            except OSError as error:
+                logger.warning("Could not clean up %s: %s", stage, error)
 
 
 def _close_unfinished(container, live_dir: Path) -> None:
@@ -127,15 +194,16 @@ class _PacketMuxer:
         self.error: BaseException | None = None
         self._stopping = self._resumable = False
         self.control = None
+        self.video_offset = 0.0
 
-    def _run(self, src: Path, out_path: Path, fps: float, duration_s: float, codec: str) -> None:
+    def _run(self, src: Path, output: Path | io.IOBase, fps: float, duration_s: float, codec: str) -> None:
         try:
             import av
 
             r = Fraction(fps).limit_denominator(1001)
             tb = 1 / r
             vin = av.open(self._read, format=codec, options={"framerate": f"{r.numerator}/{r.denominator}"})
-            out = av.open(str(out_path), "w", format="mp4",
+            out = av.open(str(output) if isinstance(output, Path) else output, "w", format="mp4",
                           options={"movflags": "delay_moov+default_base_moof+frag_keyframe", "frag_duration": str(FRAGMENT_S * 1000000)})
             ain = av.open(str(src))
 
@@ -179,7 +247,14 @@ class _PacketMuxer:
                 pkt.stream = vs if source is None else audio[source]
                 out.mux(pkt)
 
-            start = (ain.start_time or 0) / 1e6
+            # Encoded video starts at zero, even when audio precedes the first
+            # picture. Use the same origin for live audio and the final copy.
+            start = Fraction(ain.start_time or 0, 1_000_000)
+            video = ain.streams.video[0]
+            if video.start_time is not None:
+                origin = video.start_time * video.time_base
+                self.video_offset = round(float(origin - start), 6)
+                start = origin
             packets = ain.demux(*ain.streams.audio) if audio else iter(())
             pending = next(packets, None)
 
@@ -189,7 +264,7 @@ class _PacketMuxer:
                     if pending.pts is None or pending.size == 0:
                         pending = next(packets, None)
                         continue
-                    at = float(pending.pts * pending.time_base) - start
+                    at = pending.pts * pending.time_base - start
                     if at >= min(t, duration_s):
                         return
                     if at < 0:
@@ -213,7 +288,9 @@ class _PacketMuxer:
                 audio_until(float(self.frames * tb))
             if self.control is not None:
                 # The parent sends the final playlist policy before closing stdin.
-                self._resumable = self._stopping = os.read(self.control, 1) == b"R"
+                policy = os.read(self.control, 1)
+                self._stopping = policy != b"F"
+                self._resumable = policy == b"R"
             if not self._stopping:
                 audio_until(duration_s)
             if live:
@@ -248,11 +325,15 @@ class GrowingMp4:
             self._stderr = tempfile.TemporaryFile()
             control, self._control = os.pipe()
             try:
-                self._proc = subprocess.Popen(
-                    [sys.executable, "-m", "kukkiri.mux", str(src), str(out), str(fps), str(duration_s), codec,
-                     str(live_dir) if live_dir else "", sar_num, sar_den, str(control)], pass_fds=(control,),
-                    stdin=subprocess.PIPE, stderr=self._stderr,
-                )
+                # Bind the worker to this attempt's inode before releasing
+                # the job lock, even if the parent dies during worker startup.
+                with out.open("xb") as part:
+                    fd = part.fileno()
+                    self._proc = subprocess.Popen(
+                        [sys.executable, "-m", "kukkiri.mux", str(src), str(fd), str(fps), str(duration_s), codec,
+                         str(live_dir) if live_dir else "", sar_num, sar_den, str(control)], pass_fds=(control, fd),
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
+                    )
             except BaseException:
                 os.close(self._control)
                 self._stderr.close()
@@ -272,22 +353,22 @@ class GrowingMp4:
             if self._stderr.closed:
                 return
             try:
-                if resumable:
-                    os.write(self._control, b"R")
+                policy = b"R" if resumable else b"S"
+                os.write(self._control, policy if stopping else b"F")
             except BrokenPipeError:
                 pass
             finally:
                 os.close(self._control)
-            if stopping and not resumable and self._proc.poll() is None:
-                self._proc.terminate()
-            self._proc.communicate()
+            offset, _ = self._proc.communicate()
             with self._stderr as err:
                 err.seek(max(0, err.seek(0, os.SEEK_END) - 8192))
                 details = err.read().decode(errors="replace")
             if self._proc.returncode and not stopping:
                 self._error = RuntimeError(f"PyAV exited with code {self._proc.returncode}: {details[-2000:]}")
-            elif details.strip() and not stopping:
-                logger.warning("%s", details.rstrip())
+            elif not stopping:
+                self.video_offset = float(offset)
+                if details.strip():
+                    logger.warning("%s", details.rstrip())
             return
         self._worker._stopping, self._worker._resumable = stopping, resumable
         try:
@@ -295,6 +376,7 @@ class GrowingMp4:
         except OSError:
             pass
         self._thread.join()
+        self.video_offset = self._worker.video_offset
 
     @property
     def error(self):
@@ -303,6 +385,67 @@ class GrowingMp4:
         if self._error is None and self._proc.poll() not in (None, 0):
             self.close()
         return self._error
+
+
+def keep_partial(part: Path) -> Path:
+    dst = part.with_suffix("")
+    index = 1
+    while True:
+        suffix = "" if index == 1 else f".{index}"
+        kept = dst.with_name(f"{dst.stem}.unfinished{suffix}.mp4")
+        try:
+            kept.touch(exist_ok=False)
+        except FileExistsError:
+            index += 1
+            continue
+        try:
+            part.replace(kept)
+        except OSError:
+            _unlink(kept)
+            raise
+        logger.warning("Partial video saved to %s", kept)
+        return kept
+
+
+@contextmanager
+def final_stage(dst: Path):
+    from kukkiri.split import _lock, _unlock
+
+    # Keep one recoverable staging location per destination. An interrupted
+    # faststart may have left nearly a full movie here.
+    folder = dst.with_name(dst.name + ".kukkiri-mux")
+    held = _lock(folder)
+    try:
+        if folder.is_symlink():
+            raise OSError(f"Cannot stage video in a symlink: {folder}")
+        folder.mkdir(mode=0o700, exist_ok=True)
+        # An orphaned FFmpeg process can still hold the previous file open.
+        # Use a distinct path for the next remux even after unlinking it.
+        for old in folder.iterdir():
+            if old.suffix == dst.suffix and re.fullmatch(r"remux-[0-9a-f]{32}", old.stem):
+                _unlink(old)
+        staged = folder / f"remux-{uuid.uuid4().hex}{dst.suffix}"
+        try:
+            yield staged
+        finally:
+            _unlink(staged)
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+    finally:
+        _unlock(folder, held)
+
+
+def clean_abandoned_mux(dst: Path) -> None:
+    from kukkiri.split import JobBusy
+
+    if dst.with_name(dst.name + ".kukkiri-mux").is_dir():
+        try:
+            with final_stage(dst):
+                pass
+        except (OSError, JobBusy) as error:
+            logger.warning("Could not clean up the interrupted mux for %s: %s", dst, error)
 
 
 class LiveMuxer:
@@ -320,6 +463,8 @@ class LiveMuxer:
         codec: str = "h264",
         subtitles: Path | None = None,
         comment: str | None = None,
+        *,
+        job_locked: bool = False,
     ):
         self.src, self.dst, self.live_dir = Path(src), Path(dst), Path(live_dir) if live_dir else None
         self.subtitles = Path(subtitles) if subtitles else None
@@ -332,21 +477,44 @@ class LiveMuxer:
             dar = Fraction(size[0] * n, size[1] * d)
             aspect = f"{dar.numerator}:{dar.denominator}"
         self.cut = ["-t", f"{duration_s:.3f}"]
-        self.video_only = partial_path(self.dst)
         self.final = ["-bsf:v", f"{codec}_metadata=sample_aspect_ratio={sar[0]}/{sar[1]}", "-aspect", aspect] if sar else []
         if codec == "hevc":
             self.final += ["-tag:v", "hvc1"]
         if comment:
             self.final += ["-metadata", f"comment={comment}"]
-        live = self.live_dir
-        if live:
-            try:
-                clear_live(live)
-            except OSError as e:
-                logger.warning(f"the live stream stopped: {e!r}; the restore goes on")
-                live = None
-        self.growing = GrowingMp4(self.src, self.video_only, fps, duration_s, codec, live, sar)
-        self.stdin = self.growing.stdin
+        from kukkiri.split import JobBusy, output_lock
+
+        # Restores already hold the job lock. Standalone muxers (including
+        # patch application) need the same lock before touching the shared part.
+        self.video_only = partial_path(self.dst)
+        with ExitStack() as stack:
+            if not job_locked:
+                stack.enter_context(output_lock(self.dst))
+            clean_abandoned_mux(self.dst)
+            if self.video_only.exists():
+                keep_partial(self.video_only)
+            # Invalidate a previous GUI's cleanup permission even for a CLI
+            # replacement. The GUI checks this token under the same output lock.
+            owner = watch_owner(self.video_only)
+            owner.unlink(missing_ok=True)
+            attempt = os.environ.get("KUKKIRI_WATCH_ID")
+            if attempt:
+                with owner.open("x") as marker:
+                    marker.write(attempt)
+            live = self.live_dir
+            if live:
+                try:
+                    # Distinct output videos can also share a --live path.
+                    stack.enter_context(output_lock(live / ".kukkiri-live"))
+                    clear_live(live)
+                    if sys.platform == "darwin":
+                        live = stack.enter_context(_live_stage(live))
+                except (JobBusy, OSError) as e:
+                    logger.warning(f"the live stream stopped: {e!r}; the restore goes on")
+                    self.live_dir = live = None
+            self.growing = GrowingMp4(self.src, self.video_only, fps, duration_s, codec, live, sar)
+            self.stdin = self.growing.stdin
+            self._resources = stack.pop_all()
 
     @staticmethod
     def idr_period(fps: float) -> int:
@@ -390,14 +558,34 @@ class LiveMuxer:
         snap.write_text("\n".join(kept) + "\n")
         return snap
 
-    def close(self) -> None:
-        self._finish()
-        self._playlist_dirty = True
+    def _save_partial(self) -> Path:
+        try:
+            if self.video_only.exists() and self.video_only.stat().st_size:
+                return keep_partial(self.video_only)
+        except OSError as error:
+            logger.warning("Could not move %s: %s", self.video_only, error)
+        return self.video_only
 
-    def _finish(self) -> None:
-        self.growing.close()
+    def close(self) -> None:
+        if self._resources is None:
+            return
+        with self._resources:
+            self._resources = None
+            try:
+                self.growing.close()
+                # Only publish a complete file, even if the worker is killed during faststart.
+                with final_stage(self.dst) as staged:
+                    self._finish(staged)
+                    staged.replace(self.dst)
+                if os.environ.get("KUKKIRI_KEEP_PART") != "1":
+                    _unlink(self.video_only)
+            except BaseException:
+                self._save_partial()
+                raise
+            self._playlist_dirty = True
+
+    def _finish(self, staged: Path) -> None:
         if self.growing.error:
-            _unlink(self.video_only)
             raise RuntimeError(f"mux failed: {self.growing.error!r}") from self.growing.error
         cmd = [self.ffmpeg, "-y", "-loglevel", "error", "-hide_banner", "-nostdin"]
         rotate = ["-display_rotation", f"{self.rotation:g}"] if self.rotation else []
@@ -405,9 +593,17 @@ class LiveMuxer:
         from kukkiri.errors import FFmpegError
         from kukkiri.video_io import subtitles_outlast
 
+        # FFmpeg already subtracts the container start. Shift only the
+        # remaining video offset and discard packets before the first frame.
+        offset = self.growing.video_offset
+        shift = ["-itsoffset", f"{-offset:.6f}"] if offset else []
+        # An output seek would also drop subtitle cues spanning time zero.
+        trim = ["-bsf:a", r"noise=drop=lt(pts\,0)"] if offset > 0 else []
+
         def mux(subtitles: tuple[list[str], list[str]]):
-            rest = ["-i", str(self.video_only), *self.cut, "-i", str(self.src), *subtitles[0], "-map", "0:v:0", "-map",
-                    "1:a?", "-c", "copy", *subtitles[1], *self.final, "-movflags", "+faststart", str(self.dst)]
+            rest = ["-i", str(self.video_only), *shift, *self.cut, "-i", str(self.src), *subtitles[0],
+                    "-map", "0:v:0", "-map", "1:a?", "-c", "copy", *trim, *subtitles[1], *self.final,
+                    "-movflags", "+faststart", str(staged)]
             r = subprocess.run(cmd + rotate + rest, capture_output=True)
             if r.returncode != 0 and b"display_rotation" in r.stderr:
                 logger.warning(f"could not keep the video's {self.rotation:g} degree rotation: {r.stderr[-300:]!r}")
@@ -419,7 +615,7 @@ class LiveMuxer:
             subtitles = self._subtitle_args()
             r = mux(subtitles)
             why = repr(r.stderr[-300:])
-            if r.returncode == 0 and subtitles[1] and subtitles_outlast(self.dst, self._length()):
+            if r.returncode == 0 and subtitles[1] and subtitles_outlast(staged, self._length()):
                 r, why = None, "a subtitle runs past the end of the video"
         except (OSError, FFmpegError, ValueError, LookupError) as e:
             if not self.subtitles:
@@ -429,15 +625,9 @@ class LiveMuxer:
             logger.warning(f"could not keep the subtitles; the video is written without them: {why}")
             r = mux(([], []))
         if r.returncode != 0:
-            kept = self.dst.with_name(self.dst.stem + ".unfinished.mp4")
-            try:
-                self.video_only.replace(kept)
-            except OSError:
-                kept = self.video_only
+            kept = self._save_partial()
             raise RuntimeError(f"ffmpeg mux failed ({r.returncode}); the restored video is kept as {kept}: "
                                f"{r.stderr.decode(errors='replace')[-2000:]}")
-        if os.environ.get("KUKKIRI_KEEP_PART") != "1":
-            _unlink(self.video_only)
 
     def _length(self) -> float:
         from kukkiri.video_io import probe
@@ -447,28 +637,42 @@ class LiveMuxer:
     def _subtitle_args(self) -> tuple[list[str], list[str]]:
         if not self.subtitles:
             return [], []
-        from kukkiri.video_io import subtitle_codecs, subtitle_end, subtitle_options
+        from kukkiri.video_io import probe, subtitle_codecs, subtitle_end, subtitle_options
 
         codecs = subtitle_codecs(self.subtitles)
         own = self.subtitles.resolve() == self.src.resolve()
         opts = subtitle_options(codecs, self.dst, 1 if own else 2)[0]
         if not opts:
             return [], []
-        return [] if own else [*self.cut, "-i", str(self.subtitles)], opts + subtitle_end(self.ffmpeg, self._length())
+        offset = self.growing.video_offset if own else probe(self.subtitles)["video_offset"]
+        shift = ["-itsoffset", f"{-offset:.6f}"] if offset else []
+        inputs = [] if own else [*shift, *self.cut, "-i", str(self.subtitles)]
+        return inputs, opts + subtitle_end(self.ffmpeg, self._length(), trim_start=offset > 0)
 
     def failure(self) -> str | None:
         return f"mux failed: {self.growing.error!r}" if self.growing.error else None
 
-    def kill(self, resumable: bool = False) -> None:
-        self.growing.close(stopping=True, resumable=resumable)
-        _unlink(self.video_only)
+    def kill(self, resumable: bool = False, *, discard: bool = False) -> None:
+        if self._resources is None:
+            return
+        with self._resources:
+            self._resources = None
+            try:
+                self.growing.close(stopping=True, resumable=resumable)
+            finally:
+                if discard:
+                    _unlink(self.video_only)
+                else:
+                    self._save_partial()
 
 
 if __name__ == "__main__":
-    src, dst, fps, duration, codec, live_dir, sar_num, sar_den, control = sys.argv[1:]
+    src, fd, fps, duration, codec, live_dir, sar_num, sar_den, control = sys.argv[1:]
     sar = (int(sar_num), int(sar_den)) if sar_num else None
     worker = _PacketMuxer(sys.stdin.buffer, Path(live_dir) if live_dir else None, sar)
     worker.control = int(control)
-    worker._run(Path(src), Path(dst), float(fps), float(duration), codec)
+    with os.fdopen(int(fd), "wb", buffering=0) as output:
+        worker._run(Path(src), output, float(fps), float(duration), codec)
     if worker.error:
         raise worker.error
+    print(worker.video_offset)

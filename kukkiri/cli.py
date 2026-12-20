@@ -33,8 +33,10 @@ def collect_videos(paths) -> list[Path]:
     for p in map(Path, paths):
         if p.is_dir():
             found = (f for f in p.rglob("*") if f.is_file() and f.suffix.lower() in VIDEO_EXTS)
-            out += sorted(f for f in found if OUTPUT_TAG not in f.stem and not any(
-                q.name.endswith(".kukkiri-job") for q in f.parents))
+            out += sorted(f for f in found if OUTPUT_TAG not in f.stem
+                          and not re.search(r"\.unfinished(?:\.\d+)?\.mp4$", f.name, re.I)
+                          and not any(q.name.endswith((".kukkiri-job", ".kukkiri-resume", ".kukkiri-mux"))
+                                      for q in f.parents))
         else:
             out.append(p)
     return out
@@ -493,6 +495,7 @@ def _apply(args) -> int:
     import time
 
     from kukkiri import patch
+    from kukkiri.split import BUSY_EXIT, JobBusy
 
     if args.info:
         return _patch_info(Path(args.patch or args.original))
@@ -514,9 +517,9 @@ def _apply(args) -> int:
         n = patch.apply(original, file, dst, ffmpeg=args.ffmpeg, subtitles=_subtitle_source(original, dst),
                         progress=lambda k, n: k % 30 == 0 and print(f"\rapply: {100 * k / n:5.1f}%   ", end="",
                                                                     file=sys.stderr, flush=True))
-    except (Explained, FFmpegError, OSError) as e:
+    except (Explained, FFmpegError, OSError, JobBusy) as e:
         print(f"\nerror: {e}", file=sys.stderr)
-        return 1
+        return BUSY_EXIT if isinstance(e, JobBusy) else 1
     print(f"\ndone: {dst} ({n} frames, {hms(time.time() - t0)})", file=sys.stderr)
     return 0
 
@@ -660,7 +663,6 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     cfg = _fit_codec(Path(src), cfg)
     if cfg.ltx and not cfg.full_frame and pick() is Device.CUDA:
         print(_ltx_mode_line(Path(src), cfg), file=sys.stderr)
-    existed = Path(dst).exists()
     gpus = _split_gpus(args, src, dst, cfg)
     if gpus:
         from functools import partial
@@ -679,6 +681,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
     _RAN[0] = True
     extra = {}
+    if not gpus and pick() is Device.MPS:
+        extra.update(restart=getattr(args, "restart", False), resume_source=original or src, resume_section=section)
     if getattr(args, "live", None):
         extra["live_dir"] = Path(args.live)
         print(f"live stream: {extra['live_dir'] / 'index.m3u8'} (HLS), from the first seconds restored", file=sys.stderr)
@@ -698,8 +702,6 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
 
         if isinstance(e, JobBusy):
             raise
-        if not existed and not gpus:
-            Path(dst).unlink(missing_ok=True)
         if _out_of_ram(e):
             print("\n" + "".join(traceback.format_exception(e))[-4000:], file=sys.stderr)
             raise MemoryError("kukkiri ran out of system memory (RAM and page file). Close other programs, enlarge the "
@@ -794,6 +796,10 @@ def _explain(e: BaseException) -> str | None:
     import torch
 
     text = f"{type(e).__name__}: {e}"
+    if ("kIOGPUCommandBufferCallbackErrorImpactingInteractivity" in text
+            or "[METAL] Command buffer execution failed: Impacting Interactivity" in text):
+        return ("macOS interrupted GPU processing to keep the system responsive. "
+                "Try again after other GPU-intensive tasks have finished. " + _SEND_LOG)
     if isinstance(e, torch.OutOfMemoryError) or "OutOfMemoryError" in text or "CUDA out of memory" in text:
         from kukkiri import limits
 
@@ -1014,7 +1020,7 @@ def _estimate(args) -> int:
 
     from kukkiri import estimate
     from kukkiri.remaster import RemasterConfig, stream_rate
-    from kukkiri.video_io import probe
+    from kukkiri.video_io import packet_times, probe, visible_frames
     from kukkiri.weights import is_ltx, version_of
 
     try:
@@ -1026,7 +1032,8 @@ def _estimate(args) -> int:
     info = probe(src)
     cfg = RemasterConfig(ltx=is_ltx(version), version=version)
     fps, stride = stream_rate(info, cfg, src.name, src)
-    n = int(info.get("nb_frames") or 0) or round(fps * float(info.get("video_duration") or 0))
+    n = visible_frames(src, int(info.get("nb_frames") or 0)) or len(packet_times(src))
+    n = n or round(fps * float(info.get("video_duration") or 0))
     frames = -(-n // stride)
     print(json.dumps(estimate.estimate(f"kiyo-{version}", estimate.staged(info, cfg), estimate.gpu_name(), frames)))
     return 0
@@ -1102,8 +1109,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (AMD: as PyTorch lists them; default: the first)")
     r.add_argument("--gpus", help="restore each video split across these NVIDIA GPUs at once, e.g. 0,1 or all; an "
                    "interrupted run resumes when run again")
-    r.add_argument("--restart", action="store_true", help="with --gpus: start over instead of resuming an "
-                   "unfinished split restore")
+    r.add_argument("--restart", action="store_true", help="discard saved progress and start over (Apple or split restores)")
     r.add_argument("-v", "--verbose", action="store_true")
     m = sub.add_parser("add-mosaic", help="add mosaics: a block mosaic over the areas that are normally censored")
     m.add_argument("input", nargs="+", help="video files and/or folders (searched recursively)")

@@ -127,3 +127,30 @@ def test_only_mp4_is_copied(tmp_path):
     out, at = cut_section(mkv, tmp_path / "section.mp4", 7.0, 4.0, progress=seen.append)
     assert at == 7.0 and len(_packets(out, "v:0")) == 4 * FPS
     assert seen and seen[-1] == pytest.approx(1, abs=0.05)
+
+
+@pytest.mark.parametrize("failure", ["copy", "probe", "packets"])
+def test_bad_section_is_not_retried_with_a_video_encoder(tmp_path, monkeypatch, failure):
+    from kukkiri import video_io_gpu
+    from kukkiri.errors import FFmpegError
+
+    calls = []
+
+    def copy(cmd, length, progress):
+        calls.append(cmd)
+        if failure == "copy":
+            raise FFmpegError("corrupt input packet")
+
+    def check(out, *args, **kwargs):
+        if failure == "probe":
+            raise FFmpegError("unreadable section")
+        return out
+
+    monkeypatch.setattr(video_io, "probe", lambda src: {"duration": 30})
+    monkeypatch.setattr(video_io, "_keyframe_before", lambda *a: 0)
+    monkeypatch.setattr(video_io, "_run_progress", copy)
+    monkeypatch.setattr(video_io_gpu, "gpu_readable_source", check)
+    monkeypatch.setattr(video_io, "_all_frames_read", lambda out, **kw: failure != "packets")
+    with pytest.raises(FFmpegError):
+        cut_section(tmp_path / "input.mp4", tmp_path / "section.mp4", 1, 10)
+    assert len(calls) == 1 and "-xerror" in calls[0] and "copy" in calls[0]

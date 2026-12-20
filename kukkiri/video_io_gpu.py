@@ -4,6 +4,7 @@ import json
 import logging
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -29,50 +30,6 @@ NVENC_H264 = ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "cons
 X264_H264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14"]
 NVENC_HEVC = ["-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "18", "-tag:v", "hvc1"]
 X265_HEVC = ["-c:v", "libx265", "-preset", "veryfast", "-crf", "17", "-tag:v", "hvc1"]
-
-
-def _run_reencode(cmd: list[str], vcodec_at: int) -> subprocess.CompletedProcess:
-    from kukkiri.video_io import ENCODE_MAX_SIDE, probe
-
-    try:
-        info = probe(Path(cmd[cmd.index("-i") + 1]))
-        big = max(int(info.get("width") or 0), int(info.get("height") or 0)) > ENCODE_MAX_SIDE
-    except Exception:
-        big = False
-    gpu, cpu = (NVENC_HEVC, X265_HEVC) if big else (NVENC_H264, X264_H264)
-    from kukkiri import device
-
-    run = None
-    if device.nv_video():
-        run = subprocess.run(cmd[:vcodec_at] + gpu + cmd[vcodec_at:], capture_output=True, text=True)
-        if run.returncode != 0:
-            logger.warning(f"NVENC re-encode failed ({run.returncode}), retrying on the CPU: {run.stderr[-300:]}")
-    if run is None or run.returncode != 0:
-        run = subprocess.run(cmd[:vcodec_at] + cpu + cmd[vcodec_at:], capture_output=True, text=True)
-    return run
-
-
-def repair_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> Path:
-    out = Path(out_dir) / "source_repaired.mp4"
-    streams = subprocess.run(
-        [tool("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name", "-of", "csv=p=0",
-         str(video)],
-        capture_output=True, text=True,
-    )
-    audio_ok = streams.returncode == 0 and all(a in MUXABLE_AUDIO for a in streams.stdout.split())
-    cmd = [ffmpeg, "-v", "error", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
-    at = len(cmd)
-    from kukkiri.video_io import frame_rate_mode
-
-    cmd += ["-pix_fmt", "yuv420p", *frame_rate_mode(ffmpeg, "cfr")]
-    cmd += ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k"]
-    cmd += ["-movflags", "+faststart", str(out)]
-    t = time.time()
-    run = _run_reencode(cmd, at)
-    if run.returncode != 0 or not out.exists():
-        raise FFmpegError(f"could not repair {Path(video).name} ({run.returncode}): {run.stderr[-500:]}")
-    logger.info(f"{Path(video).name}: repaired copy in {hms(time.time() - t)}")
-    return out
 
 
 def _field_coded(video: Path) -> bool:
@@ -106,17 +63,24 @@ def _unshown_lead(video: Path) -> int:
 
 def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only_check: bool = False) -> Path | None:
     streams = subprocess.run(
-        [tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name:stream=codec_type,codec_name,pix_fmt", "-of",
-         "json", str(video)],
+        [tool("ffprobe"), "-v", "error", "-show_entries",
+         "format=format_name:stream=codec_type,codec_name,pix_fmt,width,height,time_base", "-of", "json", str(video)],
         capture_output=True, text=True,
     )
     if streams.returncode != 0:
         raise FFmpegError(f"ffprobe could not read {Path(video).name} ({streams.returncode}): {streams.stderr[-500:]}")
     j = json.loads(streams.stdout)
+    first = next((st for st in j.get("streams", []) if st.get("codec_type") == "video"), None)
+    if not first or not first.get("codec_name") or not first.get("width") or not first.get("height"):
+        detail = streams.stderr.strip()
+        raise FFmpegError(f"ffprobe found no usable video stream in {Path(video).name}" + (f": {detail[-500:]}" if detail else ""))
+    if streams.stderr.strip():
+        logger.warning("ffprobe reported errors for %s: %s", Path(video).name, streams.stderr.strip()[-500:])
     codecs = {}
     for st in j.get("streams", []):
         codecs.setdefault(st.get("codec_type"), st.get("codec_name"))
-    container_ok = bool(GPU_READABLE_CONTAINERS & set(j.get("format", {}).get("format_name", "").split(",")))
+    formats = set(j.get("format", {}).get("format_name", "").split(","))
+    container_ok = bool(GPU_READABLE_CONTAINERS & formats)
     pix_fmt = next((st.get("pix_fmt") for st in j.get("streams", []) if st.get("codec_type") == "video"), None)
     video_ok = pix_fmt in GPU_READABLE_PIX_FMTS.get(codecs.get("video"), ())
     field = codecs.get("video") == "h264" and _field_coded(video)
@@ -125,31 +89,47 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     audio_ok = all(a in MUXABLE_AUDIO for a in audio)
     from kukkiri import device
 
-    if audio_ok and not field and device.rocm():
+    # Even software decoding needs the normalized TS timeline and MP4
+    # audio headers used by the growing output.
+    if audio_ok and not field and "mpegts" not in formats and device.rocm():
         return Path(video)
-    if container_ok and video_ok and audio_ok:
-        lead = _unshown_lead(video) if "mov" in j.get("format", {}).get("format_name", "") else 0
-        if lead <= 1:
+    if container_ok and video_ok:
+        lead = _unshown_lead(video) if "mov" in formats else 0
+        # NVDEC can return hidden preroll pictures that FFmpeg discards.
+        if lead and (lead > 1 or device.nv_video()):
+            if only_check:
+                return None
+            logger.warning(f"{Path(video).name}: starts with {lead}{'+' if lead >= LEAD_PACKETS else ''} frames it does not show "
+                           "(a cut made without re-encoding): converting first")
+            video_ok = False
+        elif audio_ok:
             return Path(video)
-        if only_check:
-            return None
-        logger.warning(f"{Path(video).name}: starts with {lead}{'+' if lead >= LEAD_PACKETS else ''} frames it does not show "
-                       "(a cut made without re-encoding): converting first")
-        video_ok = False
     if only_check:
         return None
     out = Path(out_dir) / "source_readable.mp4"
-    from kukkiri.video_io import frame_rate_mode
+    from kukkiri.video_io import ENCODE_MAX_SIDE, mp4_timing_args
 
-    vcodec = ["-c:v", "copy"] if video_ok else ["-pix_fmt", "yuv420p", *frame_rate_mode(ffmpeg, "cfr")]
+    vcodec = ["-c:v", "copy"]
+    if video_ok and "mpegts" in formats:
+        # Keep the last sample inside the edit list without replacing B-frame
+        # presentation times with decode times (the default for setts).
+        vcodec += ["-bsf:v", r"setts=pts=PTS:dts=DTS:duration=max(DURATION\,1)"]
+    if not video_ok:
+        big = max(first["width"], first["height"]) > ENCODE_MAX_SIDE
+        gpu, cpu = (NVENC_HEVC, X265_HEVC) if big else (NVENC_H264, X264_H264)
+        codec = gpu if device.nv_video() else cpu
+        vcodec = [*codec, "-pix_fmt", "yuv420p", *mp4_timing_args(ffmpeg, first.get("time_base"))]
     acodec = ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k"]
-    cmd = [ffmpeg, "-v", "error", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
-    at = len(cmd)
-    cmd += [*vcodec, *acodec, "-movflags", "+faststart", str(out)]
+    cmd = [ffmpeg, "-v", "error", "-xerror", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
     t = time.time()
-    run = subprocess.run(cmd, capture_output=True, text=True) if video_ok else _run_reencode(cmd, at)
-    if run.returncode != 0:
-        raise FFmpegError(f"could not make {Path(video).name} readable ({run.returncode}): {run.stderr[-500:]}")
+    # A split job can reuse this path on resume. Never expose a failed conversion.
+    with tempfile.TemporaryDirectory(dir=out_dir) as folder:
+        staged = Path(folder) / out.name
+        cmd += [*vcodec, *acodec, "-movflags", "+faststart", str(staged)]
+        run = subprocess.run(cmd, capture_output=True, text=True)
+        if run.returncode != 0:
+            raise FFmpegError(f"could not make {Path(video).name} readable ({run.returncode}): {run.stderr[-500:]}")
+        staged.replace(out)
     logger.info(
         f"{Path(video).name} ({j.get('format', {}).get('format_name')}, {codecs.get('video')} {pix_fmt}"
         f"/{codecs.get('audio')})"
