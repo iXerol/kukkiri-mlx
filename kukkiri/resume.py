@@ -75,6 +75,8 @@ class Checkpoint:
     def __init__(self, root):
         self.root = root
         self.start = 0
+        self.source_ends = None
+        self.source_end = 0
         self.parts = []
         self.pending = root / "pending"
         if self.pending.exists():
@@ -85,11 +87,12 @@ class Checkpoint:
                 raise Explained(f"Invalid segment order in {root}. Start over with --restart.")
             self.parts.append((part, meta))
             self.start = meta["end"]
+            self.source_end = meta.get("source_end", self.start)
         self.end = self.start
         self.clips = {p: int(p.name.split("-")[1]) for p in root.glob("clip-*.npy")}
         self.prune()
         if self.start:
-            logger.warning("Resuming after %d source frames from %s. Rebuilding the stream and tracks.", self.start, root)
+            logger.warning("Resuming after %d source frames from %s. Rebuilding the stream and tracks.", self.source_end, root)
 
     def check_timing(self, timing):
         path = self.root / "timing.json"
@@ -259,6 +262,8 @@ class SegmentWriter:
         for name in names:
             _fsync(cp.pending / name)
         meta = dict(start=cp.end, end=self.frames, files={name: _digest(cp.pending / name) for name in names})
+        if cp.source_ends is not None:
+            meta["source_end"] = cp.source_ends[self.frames - 1]
         _write_json(cp.pending / "index.json", meta)
         part = cp.root / f"segment-{cp.end:012d}"
         cp.pending.rename(part)
@@ -279,10 +284,10 @@ class SegmentWriter:
         if self.file:
             self.file.close()
 
-    def close(self):
+    def close(self, source_slots=None):
         from kukkiri.patch import mux_patch
 
         listing = self.cp.root / "patch.txt"
         listing.write_text("".join(f"file {part.name}/patch.mkv\n" for part, _ in self.cp.parts))
-        mux_patch(self.path, self.patch["meta"], self.frames, self.patch["ffmpeg"],
+        mux_patch(self.path, self.patch["meta"], source_slots or self.frames, self.patch["ffmpeg"],
                   ["-f", "concat", "-safe", "1", "-i", str(listing)])

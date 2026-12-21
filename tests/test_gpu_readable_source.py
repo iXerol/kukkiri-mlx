@@ -261,7 +261,7 @@ def test_conversion_preserves_irregular_timestamps_and_both_frame_plans(tmp_path
     assert out != src and packet_times(out) == packet_times(src)
     for limit in (0, 30):
         cfg = RemasterConfig(max_fps=limit)
-        assert frame_schedule(out, probe(out), cfg) == frame_schedule(src, probe(src), cfg)
+        assert frame_schedule(out, probe(out), cfg, src) == frame_schedule(src, probe(src), cfg)
 
 
 def test_single_hidden_picture_is_excluded_from_the_schedule(tmp_path, monkeypatch):
@@ -274,7 +274,7 @@ def test_single_hidden_picture_is_excluded_from_the_schedule(tmp_path, monkeypat
                     "-c:v", "libx264", "-bf", "0", "-g", "25", str(src)], check=True)
     subprocess.run(["ffmpeg", "-v", "error", "-ss", "0.04", "-i", str(src), "-t", "2", "-c", "copy", str(cut)], check=True)
     assert probe(cut)["nb_frames"] == 51
-    timing, repeats = frame_schedule(cut, probe(cut), RemasterConfig())
+    timing, repeats, _ = frame_schedule(cut, probe(cut), RemasterConfig())
     assert timing["frames"] == _frames(cut) == 50 and repeats is None
     monkeypatch.setattr(device, "rocm", lambda: False)
     monkeypatch.setattr(device, "nv_video", lambda: True)
@@ -297,8 +297,11 @@ def test_conversion_keeps_source_schedule(tmp_path, monkeypatch, pix_fmt, contai
                     "-pix_fmt", pix_fmt, str(src)], check=True)
     out = gpu_readable_source(src, tmp_path)
     assert out != src and len(packet_times(out)) == 60
-    for cap, fps in ((0, source_rate), (30, 30)):
+    for cap in (0, 30):
         cfg = RemasterConfig(max_fps=cap)
         expected = frame_schedule(src, probe(src), cfg)
-        assert expected[0]["fps"] == fps
+        if cap:
+            assert expected[0]["fps"] == cap
+        else:
+            assert expected[1] is None and len(expected[2].durations) == 60
         assert frame_schedule(out, probe(out), cfg, src) == expected
