@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from contextlib import contextmanager
+from itertools import accumulate
 from pathlib import Path
 
 SEARCH_S = (30.0, 120.0)
@@ -247,6 +248,8 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
 
         a, b = meta["parts"][i]
         want = len(range(-(-a // meta["stride"]) * meta["stride"], b, meta["stride"]))
+        if "selected_counts" in meta:
+            want = meta["selected_counts"][i]
         passes = []
 
         def progress(ev, i=i, want=want, passes=passes):
@@ -291,7 +294,22 @@ def _release_between_parts() -> None:
 
 def _part_out(repeats: list[int] | None, a: int, b: int, done: int, stride: int = 1) -> int:
     ka, kb = -(-a // stride), -(-b // stride)
-    return sum(repeats[ka : min(ka + done, kb)]) if repeats else done
+    if not repeats:
+        return done
+    from itertools import islice
+    return sum(islice(filter(None, repeats[ka:kb]), done))
+
+
+def _merge_empty_parts(bounds, repeats: list[int], stride: int) -> list[tuple[int, int]]:
+    # Consecutive scene cuts can land in one capped output slot. Each
+    # worker needs at least one output picture to publish a video part.
+    offsets = list(accumulate(repeats, initial=0))
+    cuts = [bounds[0][0]]
+    for _, b in bounds[:-1]:
+        if offsets[-(-cuts[-1] // stride)] < offsets[-(-b // stride)] < offsets[-1]:
+            cuts.append(b)
+    cuts.append(bounds[-1][1])
+    return list(zip(cuts, cuts[1:]))
 
 
 def _short_end_ok(got: int, want: int, i: int, meta: dict) -> bool:
@@ -360,7 +378,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
 
     from kukkiri.device import nvidia
     from kukkiri.mux import LiveMuxer, output_comment
-    from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, frame_schedule, made_with, remaster
+    from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, frame_schedule, made_with, remaster, spans_on_timeline
     from kukkiri.video_io import probe
     from kukkiri.video_io_gpu import gpu_readable_source
 
@@ -405,7 +423,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
         readable = Path(gpu_readable_source(base, job, ffmpeg=ffmpeg)).resolve()
     info = probe(readable)
     timeline = job / "section.mp4" if section is not None else given
-    timing, repeats = frame_schedule(readable, info, cfg, timeline)
+    timing, repeats, output_timeline = frame_schedule(readable, info, cfg, timeline)
     if meta is not None and meta.get("timing") != timing:
         raise Explained("Saved parts have missing or incompatible video timing. "
                         "Choose another output or use --restart to discard them.")
@@ -420,16 +438,22 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     if meta is None:
         n_parts = max(len(gpus), round(n_src / fps / 60 / part_minutes))
         bounds = plan(readable, n_parts, fps, n_src, cfg.cut_tv, stride, scale_to)
+        if repeats:
+            bounds = _merge_empty_parts(bounds, repeats, stride)
         meta = {"identity": ident, "readable": str(readable), "parts": [list(b) for b in bounds]}
     elif meta["readable"] != str(readable):
         meta["readable"] = str(readable)
     meta["cap_source"] = str(timeline.resolve())
     meta["fps"], meta["stride"], meta["timing"] = fps, stride, timing
+    if "selected" in timing:
+        meta["selected_counts"] = [sum(map(bool, repeats[-(-a // stride):-(-b // stride)])) for a, b in meta["parts"]]
     _write_json(meta_path, meta)
     bounds = meta["parts"]
     _check_disk(dst, given, job)
 
     def n_kept(a: int, b: int) -> int:
+        if repeats:
+            return sum(map(bool, repeats[-(-a // stride):-(-b // stride)]))
         return len(range(-(-a // stride) * stride, b, stride))
 
     def n_out(a: int, b: int) -> int:
@@ -583,7 +607,8 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                     if mux is None and held and r:
                         mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, job_locked=True, ffmpeg=ffmpeg, sar=info.get("sar"),
                                         size=(r["width"], r["height"]), rotation=info.get("rotation", 0),
-                                        codec=cfg.codec, subtitles=subtitles, comment=comment, live_dir=live_dir)
+                                        codec=cfg.codec, subtitles=subtitles, comment=comment, live_dir=live_dir,
+                                        timeline=output_timeline)
                         mux_size = (r["width"], r["height"])
                         for d in held:
                             mux.stdin.write(d)
@@ -599,7 +624,8 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                             if size:
                                 mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, job_locked=True, ffmpeg=ffmpeg,
                                                 sar=info.get("sar"), size=size, rotation=info.get("rotation", 0),
-                                                codec=cfg.codec, subtitles=subtitles, comment=comment, live_dir=live_dir)
+                                                codec=cfg.codec, subtitles=subtitles, comment=comment, live_dir=live_dir,
+                                                timeline=output_timeline)
                                 mux_size = size
                                 for d in held:
                                     mux.stdin.write(d)
@@ -651,15 +677,19 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     if progress:
         progress(ProgressEvent(100.0, "remux", total_out, total_out, 0.0))
     first_r = results[0][1]
+    tracks = [(s + off, e + off, a) for off, r in results for s, e, a in r["tracks"]]
+    faces = [(s + off, e + off) for off, r in results for s, e in r.get("face_tracks", [])]
+    tracks, faces = spans_on_timeline(tracks, faces, output_timeline, round(fps_out, 3))
     return RemasterResult(
-        output=str(dst), duration_s=float(info.get("duration") or 0), frames=sum(r["frames"] for _, r in results),
+        output=str(dst), duration_s=output_timeline.seconds if output_timeline else total_out / fps_out,
+        frames=sum(r["frames"] for _, r in results),
         frames_touched=sum(r["frames_touched"] for _, r in results), n_tracks=sum(r["n_tracks"] for _, r in results),
         n_clips=sum(r["n_clips"] for _, r in results), detect_s=0.0, remaster_s=round(time.time() - t0, 1),
         total_s=round(time.time() - t0, 1), width=first_r["width"], height=first_r["height"], fps=round(fps_out, 3),
         source_bitrate=first_r["source_bitrate"], output_bitrate=int(probe(dst).get("bit_rate") or 0),
         output_bytes=dst.stat().st_size,
-        tracks=[(s + off, e + off, a) for off, r in results for s, e, a in r["tracks"]],
-        face_tracks=[(s + off, e + off) for off, r in results for s, e in r.get("face_tracks", [])],
+        tracks=tracks,
+        face_tracks=faces,
     )
 
 

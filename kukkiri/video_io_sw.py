@@ -31,7 +31,7 @@ class FfmpegFrameStore(SharedFrameStore):
 
     def __init__(self, video: Path, batch: int = 8, scale_to: tuple[int, int] | None = None,
                  budget_bytes: int = 6 << 30, min_window: int = 256, stride: int = 1, ffmpeg: str = "ffmpeg",
-                 start: int = 0, end: int | None = None):
+                 start: int = 0, end: int | None = None, selection: list[int] | None = None):
         info = probe(video)
         self.video, self.ffmpeg, self.stride, self.device, self.batch = video, ffmpeg, stride, "cpu", batch
         self._src_hw = self.hw = (info["height"], info["width"])
@@ -41,6 +41,7 @@ class FfmpegFrameStore(SharedFrameStore):
         total = self._expected or round(self._src_fps * info["video_duration"])
         self._first, self._end = -(-start // stride) * stride, end
         self.n = len(range(self._first, total if end is None else end, stride))
+        self._select(selection, start, end)
         self.fps = self._src_fps / stride
         self.scale_to = None if scale_to is None or tuple(scale_to) == self.hw else tuple(scale_to)
         if self.scale_to is not None:
@@ -91,7 +92,7 @@ class FfmpegFrameStore(SharedFrameStore):
         src = 0
         try:
             for batch in self._batches():
-                keep = [k for k in range(len(batch)) if (src + k) % self.stride == 0 and src + k >= self._first
+                keep = [k for k in range(len(batch)) if self._keep(src + k) and src + k >= self._first
                         and (self._end is None or src + k < self._end)]
                 src += len(batch)
                 if not keep:
@@ -171,3 +172,7 @@ class FfmpegVideoWriter:
     def abort(self) -> None:
         self._p.kill()
         self._p.wait()
+        try:
+            self._p.stdin.close()
+        except OSError:
+            pass

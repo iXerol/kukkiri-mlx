@@ -5,11 +5,11 @@ import numpy as np
 import pytest
 import torch
 
-from kukkiri import remaster, resume
+from kukkiri import remaster, resume, video_io_sw
 from kukkiri.detector import Detection
-from kukkiri.errors import Explained
+from kukkiri.errors import Explained, SourceDecodeError
 from kukkiri.patch import read_patch
-from kukkiri.video_io import probe
+from kukkiri.video_io import packet_times, probe
 
 
 def test_guard_and_cleanup(tmp_path):
@@ -69,9 +69,11 @@ class V4Model:
 
 
 @pytest.mark.parametrize("ltx", [False, True], ids=["v4", "ltx"])
-def test_resume_stream_and_patch(tmp_path, monkeypatch, ltx):
+@pytest.mark.parametrize("decode_stop", [None, 144, 147], ids=["writer", "decode", "short-batch"])
+def test_resume_stream_and_patch(tmp_path, monkeypatch, ltx, decode_stop):
     src, dst, patch = tmp_path / "src.mp4", tmp_path / "out.mp4", tmp_path / "out.patch.mkv"
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=256x192:r=30:d=10",
+    rate = 60 if ltx and not decode_stop else 30
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"color=s=256x192:r={rate}:d=10",
                     "-f", "lavfi", "-i", "sine=d=10", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
     monkeypatch.setenv("KUKKIRI_DEVICE", "mps")
     monkeypatch.setenv("KUKKIRI_PRIMARY_BATCH", "1")
@@ -88,17 +90,34 @@ def test_resume_stream_and_patch(tmp_path, monkeypatch, ltx):
         if self.frames == 137:
             raise RuntimeError("simulated interruption")
 
-    monkeypatch.setattr(resume.SegmentWriter, "write_frame", interrupt)
-    with pytest.raises(RuntimeError, match="simulated interruption"):
-        remaster.remaster(src, dst, tmp_path, config=cfg, patch=patch)
+    batches = video_io_sw.FfmpegFrameStore._batches
+
+    def fail_decode(self):
+        remaining = decode_stop
+        for batch in batches(self):
+            yield batch[:remaining]
+            remaining -= len(batch)
+            if remaining <= 0:
+                raise SourceDecodeError("simulated interruption")
+
+    with monkeypatch.context() as fault:
+        if decode_stop:
+            fault.setattr(video_io_sw.FfmpegFrameStore, "_batches", fail_decode)
+        else:
+            fault.setattr(resume.SegmentWriter, "write_frame", interrupt)
+        with pytest.raises(SourceDecodeError if decode_stop else RuntimeError, match="simulated interruption"):
+            remaster.remaster(src, dst, tmp_path, config=cfg, patch=patch)
     cp = resume.Checkpoint(resume.resume_dir(dst))
-    assert cp.start == 120 and len(cp.parts) == 2
-    assert all(last >= 120 for last in cp.clips.values())
-    assert len(model.calls) >= 2 and cp.clips
+    # A continuing track has only one confirmed 96-frame clip with a 12-frame overlap.
+    assert cp.start == (84 if decode_stop else 120) and len(cp.parts) == 2
+    assert cp.source_end == cp.start * (rate // 30)
+    assert cp.clips and all(last >= cp.start for last in cp.clips.values())
+    if decode_stop:
+        assert detector.count == decode_stop and len(model.calls) == 1
+        assert len(packet_times(tmp_path / "out.unfinished.mp4")) == cp.start
     with pytest.raises(Explained, match="different"):
         other = remaster.RemasterConfig(ltx=not ltx, codec="hevc", version="v4" if ltx else "ltx-v1.2")
         remaster.remaster(src, dst, tmp_path, config=other, patch=patch)
-    monkeypatch.setattr(resume.SegmentWriter, "write_frame", original)
     result = remaster.remaster(src, dst, tmp_path, config=cfg, patch=patch)
     assert result.frames == 300 and probe(dst)["nb_frames"] == 300
     assert detector.count == 300
@@ -106,10 +125,27 @@ def test_resume_stream_and_patch(tmp_path, monkeypatch, ltx):
         assert [i for i, _ in model.calls] == [0, 84, 168, 252]
     else:
         assert model.calls == [96, 96, 96, 48]
-    assert read_patch(patch)[1] == 300
+    meta, output_frames = read_patch(patch)
+    assert output_frames == 300 and meta["frames"] == rate * 10
     assert not resume.resume_dir(dst).exists()
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(dst), "-map", "0:a", "-map", "0:v",
                     "-f", "null", "-"], check=True)
+
+
+def test_shorter_decode_keeps_cached_detections_for_later_resume(tmp_path):
+    cp = resume.Checkpoint(tmp_path)
+    detector = Detector()
+    cuts = [False, True, False, True]
+
+    def detect(images):
+        return detector.detect_frames(images, 32)
+
+    cp.detect(0, range(4), cuts, detect)
+    cp.start = 4
+    for n in (2, 6):
+        flags, rows = cp.detect(0, range(n), [False] * n, detect)
+        assert flags == (cuts + [False, False])[:n]
+        assert len(rows) == n and detector.count == max(4, n)
 
 
 def test_full_frame_model_failure_preserves_lead_and_blend(tmp_path):

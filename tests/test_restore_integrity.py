@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kukkiri import device, remaster, resume, video_io_sw
+from kukkiri import device, patch, remaster, resume, video_io_sw
 from kukkiri.errors import FFmpegError, SourceTruncated
 from kukkiri.mux import LiveMuxer, partial_path
 from kukkiri.split import JobBusy
@@ -19,6 +19,94 @@ pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg
 
 def ffmpeg(*args):
     return subprocess.check_output(["ffmpeg", "-v", "error", "-nostdin", *map(str, args)])
+
+
+def video_timing(path):
+    data = json.loads(subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,duration_time",
+         "-of", "json", str(path)]))
+    packets = sorted(data["packets"], key=lambda packet: float(packet["pts_time"]))
+    return [float(packet["pts_time"]) for packet in packets], float(packets[-1]["duration_time"])
+
+
+@pytest.mark.parametrize("checkpoint,cap", [(False, 0), (True, 0), (False, 30), (True, 30)])
+def test_vfr_timing_when_restored_and_applied(tmp_path, restore, monkeypatch, checkpoint, cap):
+    src, dst = tmp_path / "vfr.mp4", tmp_path / "out.mp4"
+    patch_file, applied = tmp_path / "out.patch.mkv", tmp_path / "applied.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=128x96:r=60:d=6", "-f", "lavfi", "-i", "sine=d=8:r=48000",
+           "-vf", "select='lt(n,120)+not(mod(n,3))',settb=1/90000,setpts=PTS+round(250*sin(N))",
+           "-c:v", "libx264", "-bf", 0, "-enc_time_base", "1/90000", "-video_track_timescale", 90000,
+           "-fps_mode", "passthrough", "-bsf:v", r"setts=duration=if(eq(N\,199)\,7103\,DURATION)", "-c:a", "aac", src)
+    config = remaster.RemasterConfig(max_fps=cap)
+
+    def run():
+        remaster.remaster(src, dst, tmp_path, config=config, patch=patch_file)
+
+    if checkpoint:
+        monkeypatch.setattr(device, "pick", lambda: device.Device.MPS)
+        write = resume.SegmentWriter.write_frame
+        stop_after = 90
+
+        def stop(writer, frame, times):
+            write(writer, frame, times)
+            if writer.frames == stop_after:
+                raise RuntimeError("interrupted")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(resume.SegmentWriter, "write_frame", stop)
+            with pytest.raises(RuntimeError, match="interrupted"):
+                run()
+        saved = resume.Checkpoint(resume.resume_dir(dst))
+        assert 0 < saved.start < stop_after
+        if cap:
+            assert saved.source_end > saved.start
+    run()
+    assert video_timing(src)[1] == pytest.approx(7103 / 90000, abs=2e-6)
+    assert patch.apply(src, patch_file, applied) == len(packet_times(dst))
+    expected, expected_tail = video_timing(src)
+    if cap:
+        expected = [i / cap for i in range(len(packet_times(dst)))]
+        expected_tail = 1 / cap
+    for output in (dst, applied):
+        pts, tail = video_timing(output)
+        assert pts == pytest.approx(expected, abs=2e-6)
+        assert tail == pytest.approx(expected_tail, abs=2e-6)
+
+
+def test_only_selected_pictures_reach_detection_and_patch(tmp_path, restore, monkeypatch):
+    src, dst = tmp_path / "source.mp4", tmp_path / "out.mp4"
+    layer, applied = tmp_path / "out.patch.mkv", tmp_path / "applied.mp4"
+    # Encode the original 60 Hz tick as brightness, switching to 15 Hz at tick 12.
+    ffmpeg("-f", "lavfi", "-i", "nullsrc=s=128x96:r=60:d=0.4",
+           "-vf", "geq=lum='24+9*N':cb=128:cr=128,select='lt(n,12)+not(mod(n,4))'",
+           "-fps_mode", "passthrough", "-c:v", "libx264", "-qp", 0, "-bf", 0, src)
+    detector, _ = remaster._load_models()
+    seen = []
+
+    def detect(frames, **kwargs):
+        seen.extend(round((float(f.float().mean()) * 219 / 255 - 8) / 9) for f in frames)
+        return [[] for _ in frames]
+
+    monkeypatch.setattr(detector, "detect_frames", detect)
+    cfg = remaster.RemasterConfig(max_fps=30)
+    result = remaster.remaster(src, dst, tmp_path, config=cfg, patch=layer)
+    assert seen == [1, 3, 5, 7, 9, 11, 12, 16, 20]
+    assert result.frames == len(seen)
+    patch.apply(src, layer, applied)
+    for video in (dst, applied):
+        pixels = ffmpeg("-i", video, "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-")
+        ticks = [round((v * 219 / 255 - 8) / 9) for v in pixels]
+        assert ticks == [1, 3, 5, 7, 9, 11, 12, 12, 16, 16, 20]
+
+
+def test_duplicate_pts_are_kept_as_separate_pictures(tmp_path, restore):
+    src, dst = tmp_path / "duplicate.mkv", tmp_path / "out.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=128x96:r=25:d=0.4", "-vf", "setpts='if(eq(N,2),1,N)'",
+           "-c:v", "libx264", "-bf", 0, "-fps_mode", "passthrough", src)
+    assert packet_times(src)[1:3] == (0.04, 0.04)
+    restore(src, dst, 0)
+    assert len(packet_times(dst)) == 10
+    assert packet_times(dst)[:4] == pytest.approx([0, 0.04, 0.041, 0.12], abs=1e-6)
 
 
 @pytest.fixture
@@ -92,10 +180,14 @@ def test_decode_failure_at_95_percent_flushes_the_short_vfr_segment(tmp_path, re
     with pytest.raises(SourceTruncated) as error:
         restore(src, dst, cap)
     assert error.value.decoded == 380 and not dst.exists()
-    assert resume.Checkpoint(resume.resume_dir(dst)).start == 380
+    saved_checkpoint = resume.Checkpoint(resume.resume_dir(dst))
+    assert saved_checkpoint.source_end == 380
+    assert saved_checkpoint.start == (280 if cap else 380)
     saved = tmp_path / "out.unfinished.mp4"
-    # First 200 pictures at 60 fps and the next 180 at 30 fps.
-    assert len(packet_times(saved)) == (280 if cap else 560)
+    # Uncapped VFR keeps each decoded picture once.
+    assert len(packet_times(saved)) == (280 if cap else 380)
+    if not cap:
+        assert packet_times(saved) == packet_times(src)[:380]
     ffmpeg("-xerror", "-i", saved, "-f", "null", "-")
 
 
@@ -138,10 +230,12 @@ def test_ts_b_frames_preserve_presentation_order_and_duration(tmp_path, restore,
         if audio and vfr:
             dst = tmp_path / f"out-{cap}.mp4"
             restore(src, dst, cap)
-            assert probe(dst)["fps"] == (cap or 60)
-            assert probe(dst)["nb_frames"] == sum(expected[1])
             pts = packet_times(dst)
-            assert pts == pytest.approx([i / (cap or 60) for i in range(len(pts))], abs=2e-5)
+            if cap:
+                assert len(pts) == sum(expected[1])
+                assert pts == pytest.approx([i / cap for i in range(len(pts))], abs=2e-5)
+            else:
+                assert pts == pytest.approx([t - before[0] for t in before], abs=2e-5)
             assert abs(probe(dst)["video_duration"] - probe(src)["video_duration"]) < 1 / (cap or 60)
 
 
@@ -266,7 +360,11 @@ def test_vfr_audio_copy_follows_first_picture(tmp_path, restore, monkeypatch, ca
         assert actual[-1][0] == pytest.approx(4, abs=0.05)
         assert actual[0][0] == pytest.approx(expected[0][0], abs=0.002)
         assert [h for _, h in actual] == [h for _, h in expected[:len(actual)]]
-    assert probe(dst)["fps"] == (cap or 60)
+    expected_pts = packet_times(src)
+    if cap:
+        assert probe(dst)["fps"] == cap
+    else:
+        assert packet_times(dst) == pytest.approx([t - expected_pts[0] for t in expected_pts], abs=2e-6)
 
 
 @pytest.mark.parametrize("cap", [0, 30])
@@ -278,7 +376,8 @@ def test_converted_vfr_schedule_ignores_long_audio(tmp_path, restore, cap):
                "-vf", "select='lt(n,120)+gte(n,120)*not(mod(n,2))'", "-fps_mode", "passthrough",
                "-c:v", "libx264", "-bf", 0, "-c:a", "aac", src)
         restore(src, dst, cap)
-        assert probe(dst)["fps"] == (cap or 60)
+        if cap:
+            assert probe(dst)["fps"] == cap
         outputs.append(packet_times(dst))
     assert outputs[0] == outputs[1]
-    assert len(outputs[0]) == (120 if cap else 239)
+    assert len(outputs[0]) == (120 if cap else 180)

@@ -1,5 +1,8 @@
 import subprocess
+from itertools import accumulate
 from pathlib import Path
+
+import pytest
 
 from kukkiri import video_io
 from kukkiri.video_io import frame_repeats, plausible_fps, probe
@@ -27,6 +30,15 @@ def test_constant_rate_keeps_plain_stamping(tmp_path):
 def test_dropped_frames_are_filled(tmp_path):
     repeats = _repeats(_clip(tmp_path / "vfr.mp4", 30))
     assert repeats is not None and sum(repeats) == 600 - 1 and repeats.count(2) == 19
+
+
+def test_regular_drops_preserve_source_timestamps(tmp_path):
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+
+    src = _clip(tmp_path / "drops.mp4", 4)
+    timing, repeats, timeline = frame_schedule(src, probe(src), RemasterConfig(max_fps=0))
+    assert repeats is None and len(timeline.durations) == timing["frames"] == 450
+    assert timeline.durations[:6] == (1, 1, 2) * 2
 
 
 def test_a_declared_rate_far_above_the_real_one_falls_back_to_the_average():
@@ -95,14 +107,14 @@ def _uneven(path: Path) -> Path:
 
 
 def test_an_uneven_rate_is_placed_by_its_timestamps_not_stamped_at_the_average(tmp_path):
-    from kukkiri.remaster import RemasterConfig, stream_rate
+    from kukkiri.remaster import RemasterConfig, frame_schedule
 
     path = _uneven(tmp_path / "uneven.mp4")
     info = probe(path)
-    fps, stride = stream_rate(info, RemasterConfig(ltx=False), path.name, path)
-    assert abs(fps - 60) < 0.5 and stride == 1
-    repeats = frame_repeats(path, fps, info["nb_frames"], info["duration"])
-    assert repeats is not None and abs(sum(repeats) - 15 * 60) <= 3
+    timing, repeats, timeline = frame_schedule(path, info, RemasterConfig())
+    assert timing["stride"] == 1 and repeats is None
+    assert [t / timeline.clock for t in accumulate((0, *timeline.durations[:-1]))] == pytest.approx(
+        video_io.packet_times(path), abs=1e-6)
 
 
 def test_an_uneven_rate_keeps_distinct_frames_in_slow_sections(tmp_path):
@@ -113,12 +125,13 @@ def test_an_uneven_rate_keeps_distinct_frames_in_slow_sections(tmp_path):
                     "-vf", "select='lt(t,5)+not(mod(n,2))'", "-fps_mode", "passthrough",
                     "-c:v", "libx264", "-bf", "0", str(path)], check=True)
     info = probe(path)
-    timing, repeats = frame_schedule(path, info, RemasterConfig(ltx=True))
-    assert timing["stride"] == 1 and timing["fps"] == 30
+    timing, repeats, timeline = frame_schedule(path, info, RemasterConfig(ltx=True))
+    assert timing["stride"] == 1 and timing["fps"] == 30 and timeline is None
     assert sum(repeats[:300]) == 150
     assert repeats[300:] == [1] * 150
-    timing, repeats = frame_schedule(path, info, RemasterConfig(ltx=True, max_fps=0))
-    assert timing["fps"] == 60 and repeats[:300] == [1] * 300
+    _, repeats, timeline = frame_schedule(path, info, RemasterConfig(ltx=True, max_fps=0))
+    assert repeats is None
+    assert timeline.durations[:300] == (timeline.clock // 60,) * 300
 
 
 def test_last_picture_keeps_its_long_duration(tmp_path):
@@ -128,8 +141,9 @@ def test_last_picture_keeps_its_long_duration(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=30:d=2",
                     "-c:v", "libx264", "-bf", "0", "-bsf:v", r"setts=duration=if(eq(N\,59)\,31\,DURATION)",
                     "-video_track_timescale", "30000", str(src)], check=True)
-    timing, repeats = frame_schedule(src, probe(src), RemasterConfig(ltx=True))
-    assert timing["fps"] == 30 and sum(repeats) == 90 and repeats[-1] == 31
+    _, repeats, timeline = frame_schedule(src, probe(src), RemasterConfig(ltx=True))
+    assert repeats is None and timeline.seconds == 3
+    assert timeline.durations[-1] == 31000
 
 
 def test_missing_count_uses_packet_timing_with_wrong_header(tmp_path):
@@ -139,12 +153,12 @@ def test_missing_count_uses_packet_timing_with_wrong_header(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=50:d=5",
                     "-c:v", "libx264", "-movflags", "empty_moov+frag_keyframe", str(src)], check=True)
     info = dict(probe(src), fps=60.0, nb_frames=0)
-    timing, repeats = frame_schedule(src, info, RemasterConfig(ltx=True, max_fps=0))
+    timing, repeats, _ = frame_schedule(src, info, RemasterConfig(ltx=True, max_fps=0))
     assert timing["fps"] == 50 and timing["frames"] == 250 and repeats is None
 
 
 def test_an_uneven_rate_under_half_the_declared_one_is_placed_by_its_timestamps(tmp_path):
-    from kukkiri.remaster import RemasterConfig, stream_rate
+    from kukkiri.remaster import RemasterConfig, frame_schedule
 
     path = tmp_path / "sparse.mp4"
     subprocess.run(
@@ -157,19 +171,18 @@ def test_an_uneven_rate_under_half_the_declared_one_is_placed_by_its_timestamps(
     assert info["fps"] == 40.0 and info["nb_frames"] / info["video_duration"] < 20
     times = video_io._packet_times(path)
     at_22 = sum(t < 22.0 for t in times)
-    rate = 20.0
     for ltx in (True, False):
-        fps, stride = stream_rate(info, RemasterConfig(ltx=ltx), path.name, path)
-        assert (fps, stride) == (rate, 1)
-        repeats = frame_repeats(path, fps, info["nb_frames"], info["duration"])
-        assert repeats is not None and len(repeats) == info["nb_frames"] and abs(sum(repeats) - 120 * rate) <= 3
-        assert repeats[:6] == [1, 0] * 3
-        for i in (at_22, len(times) - 1):
-            assert abs(sum(repeats[:i]) / rate - times[i]) < 1.01 / rate
+        _, repeats, timeline = frame_schedule(path, info, RemasterConfig(ltx=ltx))
+        if ltx:
+            assert len(repeats) == len(times) and abs(sum(repeats) - 120 * 30) <= 3
+            assert sum(repeats[:at_22]) <= 22 * 30 + 3
+        else:
+            assert repeats is None and len(timeline.durations) == len(times)
+            assert sum(timeline.durations[:at_22]) / timeline.clock == pytest.approx(times[at_22], abs=1e-6)
 
 
-def test_a_59_94_start_on_half_its_rate_keeps_every_other_frame(tmp_path):
-    from kukkiri.remaster import RemasterConfig, stream_rate
+def test_a_59_94_start_keeps_its_fractional_rate(tmp_path):
+    from kukkiri.remaster import RemasterConfig, frame_schedule
 
     path = tmp_path / "sparse_5994.mp4"
     subprocess.run(
@@ -180,29 +193,36 @@ def test_a_59_94_start_on_half_its_rate_keeps_every_other_frame(tmp_path):
     )
     info = probe(path)
     for ltx in (True, False):
-        fps, stride = stream_rate(info, RemasterConfig(ltx=ltx), path.name, path)
-        assert abs(fps - 30000 / 1001) < 1e-6 and stride == 1
-        repeats = frame_repeats(path, fps, info["nb_frames"], info["duration"])
-        assert repeats[:300] == [1, 0] * 150 and abs(sum(repeats) - 45 * fps) <= 3
+        _, repeats, timeline = frame_schedule(path, info, RemasterConfig(ltx=ltx))
+        if ltx:
+            assert abs(sum(repeats) - 45 * 30) <= 3
+        else:
+            assert repeats is None and timeline.durations[:299] == (1001,) * 299
 
 
-def test_a_timeline_is_halved_down_to_30_and_no_further(tmp_path):
-    from kukkiri.remaster import RemasterConfig, stream_rate
+def test_sparse_video_keeps_short_fast_sections_before_applying_the_cap(tmp_path):
+    from kukkiri.remaster import RemasterConfig, frame_schedule
 
-    for rate, fast, keep, want in ((90, 2, 12, 22.5), (120, 1, 5, 30.0)):
+    for rate, fast, keep in ((60, 1, 3), (101, 1, 5), (240, 1, 10)):
         path = tmp_path / f"sparse_{rate}.mp4"
         subprocess.run(
             ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size=64x64:rate={rate}:duration=60",
              "-vf", f"select='lt(t\\,{fast})+not(mod(n\\,{keep}))'", "-fps_mode", "passthrough", "-c:v", "libx264",
+             "-bf", "0", "-bsf:v", f"setts=duration=if(gte(PTS\\,{fast * rate})\\,{keep}\\,1)",
              "-video_track_timescale", str(rate), str(path)],
             check=True,
         )
         info = probe(path)
         assert info["fps"] == rate
-        for ltx in (True, False):
-            assert stream_rate(info, RemasterConfig(ltx=ltx), path.name, path) == (want, 1)
-        repeats = frame_repeats(path, want, info["nb_frames"], info["duration"])
-        assert repeats is not None and abs(sum(repeats) - 60 * want) <= 3
+        for header in (rate, 30, 90000):
+            timing, repeats, timeline = frame_schedule(path, dict(info, fps=header), RemasterConfig(ltx=True, max_fps=0))
+            assert timing["stride"] == 1 and repeats is None
+            assert timeline.durations[:fast * rate - 1] == (1,) * (fast * rate - 1)
+            timing, repeats, timeline = frame_schedule(path, dict(info, fps=header), RemasterConfig(ltx=True))
+            assert timing["fps"] == 30 and timing["stride"] == 1 and timeline is None
+            assert sum(n > 0 for n in repeats[:fast * rate]) == fast * 30
+            assert all(n > 0 for n in repeats[fast * rate + 1:])
+            assert abs(sum(repeats) - info["stream_duration"] * 30) <= 1
 
 
 def _clock_rate(path: Path, select: str, seconds: int) -> dict:
@@ -218,14 +238,16 @@ def _clock_rate(path: Path, select: str, seconds: int) -> dict:
 
 
 def test_an_uneven_rate_under_a_header_that_declares_the_clock_is_placed_by_its_timestamps(tmp_path):
-    from kukkiri.remaster import RemasterConfig, stream_rate
+    from kukkiri.remaster import RemasterConfig, frame_schedule
 
     path = tmp_path / "clock_uneven.mp4"
     info = _clock_rate(path, "lt(t\\,30)+not(mod(n\\,3))*gt(mod(n\\,30)\\,2)", 120)
     times = video_io._packet_times(path)
     after_30 = sum(t < 30.0 for t in times)
-    for ltx in (True, False):
-        assert stream_rate(info, RemasterConfig(ltx=ltx), path.name, path) == (30.0, 1)
+    _, keeps, timeline = frame_schedule(path, info, RemasterConfig(max_fps=0))
+    assert keeps is None
+    assert [t / timeline.clock for t in accumulate((0, *timeline.durations[:-1]))] == pytest.approx(
+        [t - times[0] for t in times], abs=1e-6)
     repeats = frame_repeats(path, 30.0, info["nb_frames"], info["duration"])
     assert repeats is not None and len(repeats) == info["nb_frames"] and abs(sum(repeats) - 120 * 30) <= 3
     assert sum(r == 0 for r in repeats[:after_30]) <= 0.02 * after_30
@@ -241,6 +263,67 @@ def test_a_steady_rate_under_a_header_that_declares_the_clock_keeps_its_own_rate
     for ltx in (True, False):
         assert stream_rate(info, RemasterConfig(ltx=ltx), path.name, path) == (30.0, 1)
     assert frame_repeats(path, 30.0, info["nb_frames"], info["duration"]) is None
+
+
+def test_low_vfr_keeps_pts_with_the_default_cap(tmp_path):
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+
+    path = tmp_path / "slow.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=24:d=2",
+                    "-vf", "select='lt(n,24)+not(mod(n,2))'", "-c:v", "libx264", "-bf", "0",
+                    "-fps_mode", "passthrough", str(path)], check=True)
+    timing, repeats, timeline = frame_schedule(path, probe(path), RemasterConfig(ltx=True))
+    assert repeats is None and len(timeline.durations) == timing["frames"] == 36
+    assert [t / timeline.clock for t in accumulate((0, *timeline.durations[:-1]))] == pytest.approx(
+        video_io.packet_times(path), abs=1e-6)
+
+
+def test_cap_distinguishes_timestamp_rounding_from_short_bursts():
+    from kukkiri.mux import FrameTimeline
+
+    assert not video_io.exceeds_cap(FrameTimeline(1000, (50, 33, 34, 33, 33, 34, 50, 5)), 30)
+    assert video_io.exceeds_cap(FrameTimeline(1000, (50, 33, 33, 33, 50)), 30)
+    assert video_io.exceeds_cap(FrameTimeline(90000, (4500, 2999, 4500)), 30)
+
+
+def test_cfr_snap_checks_every_picture_and_the_tail():
+    from kukkiri.mux import FrameTimeline
+
+    assert video_io.constant_rate(FrameTimeline(1000, (33, 34, 33) * 10), 60) == 30
+    assert video_io.constant_rate(FrameTimeline(1000, (33, 34, 33) * 10 + (40,)), 30) is None
+
+
+def test_preview_and_face_spans_use_vfr_time():
+    from kukkiri.mux import FrameTimeline
+    from kukkiri.remaster import spans_on_timeline
+
+    timeline = FrameTimeline(1000, (50, 100, 150))
+    tracks, faces = spans_on_timeline([(1, 3, 42)], [(0, 2)], timeline, 30)
+    assert tracks == [(1.5, 9, 42)]
+    assert faces == [(0, 4.5)]
+
+
+def test_cap_floors_picture_positions_and_keeps_the_short_tail():
+    from kukkiri.mux import FrameTimeline
+
+    # Source PTS 0, 20, 40 and 105 ms map to slots 0, 0, 1 and 3.
+    timeline = FrameTimeline(1000, (20, 20, 65, 5))
+    assert video_io.capped_repeats(timeline, 30) == [0, 1, 2, 1]
+
+
+@pytest.mark.parametrize("ticks", [(0, 1500, 4500), (0, 1500, 1500, 4500)])
+def test_missing_or_duplicate_pts_have_a_deterministic_schedule(monkeypatch, tmp_path, ticks):
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+
+    monkeypatch.setattr(video_io, "_packet_timing", lambda _: video_io._PacketTiming(
+        tuple(t / 90000 for t in ticks), 0, 4, ticks, 1500))
+    info = dict(nb_frames=0, fps=60, avg_fps=60, time_base="1/90000", stream_duration=4 / 60)
+    timing, repeats, timeline = frame_schedule(tmp_path / "bad.mp4", info, RemasterConfig(max_fps=0))
+    assert timing["frames"] == 4 and repeats is None
+    if len(ticks) < 4:
+        assert timing["fps"] == 60 and timeline is None
+    else:
+        assert timeline.durations == (1500, 1, 2999, 1500)
 
 
 def test_a_constant_rate_is_left_as_it_is(tmp_path):

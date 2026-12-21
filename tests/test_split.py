@@ -79,13 +79,58 @@ def test_a_second_restore_of_the_same_output_is_refused(tmp_path):
     _unlock(job, _lock(job))
 
 
+def test_capped_scene_cuts_cannot_create_a_part_without_output():
+    from kukkiri.split import _merge_empty_parts
+
+    bounds = [(0, 1), (1, 3), (3, 4), (4, 6)]
+    assert _merge_empty_parts(bounds, [0, 1, 0, 0, 0, 1], 1) == [(0, 3), (3, 6)]
+
+
+def test_gpu_part_filters_before_conversion_using_absolute_source_indices(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    from kukkiri import video_io_gpu as gpu
+
+    class Decoder:
+        def __init__(self, *args):
+            self.pos = 0
+
+        def get_stream_metadata(self):
+            return SimpleNamespace(num_frames=10, average_fps=60)
+
+        def seek_to_index(self, start):
+            self.pos = start
+
+        def get_batch_frames(self, n):
+            self.pos += n
+            return [self.pos - n]
+
+    converted = []
+
+    def convert(store, frames):
+        converted.extend(frames)
+        return frames
+
+    monkeypatch.setitem(sys.modules, "PyNvVideoCodec", SimpleNamespace(OutputColorType=SimpleNamespace(RGB=0)))
+    monkeypatch.setitem(sys.modules, "PyNvVideoCodec.decoders.SimpleDecoder", SimpleNamespace(SimpleDecoder=Decoder))
+    monkeypatch.setattr(gpu, "_decoded_hw", lambda *args: (96, 128))
+    monkeypatch.setattr(gpu.GpuFrameStore, "_convert", convert)
+    monkeypatch.setattr(gpu.torch.cuda, "current_stream", lambda: SimpleNamespace(synchronize=lambda: None))
+    selection = [0, 1, 0, 0, 0, 2, 1, 0, 1, 1]
+    store = gpu.SharedFrameStore(tmp_path / "source.mp4", batch=2, start=3, end=9, selection=selection)
+    assert len(store) == 3
+    assert list(store.iter_batches()) == [[5, 6], [8]]
+    assert converted == [5, 6, 8]
+
+
 def test_a_running_part_is_counted_in_output_frames():
     from kukkiri.split import _part_out
 
     repeats = [1, 0, 1, 0, 2, 1, 0, 1, 1, 0]
     a, b = 2, 8
     counts = [_part_out(repeats, a, b, done) for done in range(b - a + 3)]
-    assert counts == sorted(counts) and counts[3] == 3 and max(counts) == sum(repeats[a:b])
+    assert counts == sorted(counts) and counts[2:4] == [3, 4] and max(counts) == sum(repeats[a:b])
     assert sum(repeats[:a]) + max(counts) <= sum(repeats)
     assert _part_out(None, a, b, 5) == 5
 
@@ -260,7 +305,7 @@ def test_a_resumed_job_writes_the_same_live_set_again(tmp_path, monkeypatch):
             "n_tracks": 0, "n_clips": 0, "source_bitrate": 0, "tracks": []}))
     from kukkiri.remaster import frame_schedule
     from kukkiri.video_io import probe
-    timing, _ = frame_schedule(src, probe(src), cfg)
+    timing, _, _ = frame_schedule(src, probe(src), cfg)
     (finished / "job.json").write_text(json.dumps({"timing": timing,
         "identity": _identity(src, cfg, None, tmp_path), "readable": str(src), "parts": bounds, "repaired": False}))
 

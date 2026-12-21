@@ -10,7 +10,6 @@ import os
 import sys
 import queue
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
@@ -371,13 +370,26 @@ def face_note(face_tracks, fps: float, start_s: float = 0.0) -> str | None:
     if not face_tracks:
         return None
 
-    def clock(f: int) -> str:
+    def clock(f: float) -> str:
         return hms(start_s + (f / fps if fps else 0))
 
     n = len(face_tracks)
     spans = ", ".join(f"{clock(a)}-{clock(b)}" for a, b in face_tracks[:20]) + (", ..." if n > 20 else "")
     what = "1 face mosaic was left as it is" if n == 1 else f"{n} face mosaics were left as they are"
     return f"{what} on purpose (kukkiri does not restore faces): {spans}"
+
+
+def spans_on_timeline(tracks, faces, timeline, fps):
+    # Preview and face reports use positions in units of 1 / fps.
+    if not timeline or not (tracks or faces):
+        return tracks, faces
+    pts = list(accumulate(timeline.durations, initial=0))
+
+    def position(i: int) -> float:
+        return pts[min(i, len(pts) - 1)] * fps / timeline.clock
+
+    return ([(position(s), position(e), area) for s, e, area in tracks],
+            [(position(s), position(e)) for s, e in faces])
 
 
 def _compile_cache_dir(weights_dir: Path) -> Path:
@@ -546,7 +558,10 @@ def _produce_jobs(detector, frames, source, gap: int, min_length: int, stats: di
             except queue.Empty:
                 pass
         th.join()
-        source.close(stats["n_frames"])
+        if getattr(source, "checkpoint", None) and "error" in stats:
+            source.close(source.frontier)
+        else:
+            source.close(stats["n_frames"])
 
 
 def _track_span(tr) -> tuple[int, int, float]:
@@ -621,15 +636,15 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
             if vr:
                 source_w[0] = batch[0].shape[1]
 
-            def detect():
+            def detect(images):
                 token = limits.begin()
                 try:
                     with device.gpu_lock():
                         if vr:
                             from kukkiri.vr import detect_eyes
 
-                            return detect_eyes(detector, batch, batch_size=32, fisheye=fisheye)
-                        return detector.detect_frames(batch, batch_size=32)
+                            return detect_eyes(detector, images, batch_size=32, fisheye=fisheye)
+                        return detector.detect_frames(images, batch_size=32)
                 finally:
                     limits.end(token)
 
@@ -637,7 +652,7 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
             if checkpoint:
                 cuts, per_frame = checkpoint.detect(fi, batch, cuts, detect)
             else:
-                per_frame = detect()
+                per_frame = detect(batch)
             for frame, cut, dets in zip(batch, cuts, per_frame):
                 dets = [d for d in dets if d.label in (MOSAIC_LABEL, FACE_LABEL)]
                 if fi >= len(source.pending):
@@ -658,7 +673,10 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
                             source.put(job)
                 source.advance(min([em.next_start(tr) for tr in tk.active] + [fi + 1]))
                 fi += 1
-        close(tk.finish())
+        # A failed read is not EOF. Closing active tracks would commit a
+        # truncated clip whose overlap cannot be replayed on a longer read.
+        if not (getattr(source, "checkpoint", None) and "error" in stats):
+            close(tk.finish())
     finally:
         stats["n_frames"] = fi
 
@@ -686,17 +704,8 @@ class _RawPart:
         self.stdin.close()
 
 
-def _uneven(video: Path, fps: float, n_frames: int, duration: float) -> bool:
-    from kukkiri.video_io import frame_repeats
-
-    try:
-        return bool(frame_repeats(video, fps, n_frames, duration))
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        return False
-
-
 def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | None = None) -> tuple[float, int]:
-    from kukkiri.video_io import STANDARD_FPS, _cadence_fps, _dense_fps, packet_times, plausible_fps, uniform_spacing
+    from kukkiri.video_io import _cadence_fps, packet_times, plausible_fps, uniform_spacing
 
     nominal = float(info.get("fps") or 0.0)
     average = float(info.get("avg_fps") or 0.0)
@@ -716,13 +725,6 @@ def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | N
         fps = _cadence_fps(video) or average or fps
     fps = fps or (n_frames / duration if n_frames and duration else 30.0)
     real = plausible_fps(fps, n_frames, duration, video)
-    if real != fps and video is not None and _cadence_fps(video) is None:
-        own = fps if fps <= 1.05 * STANDARD_FPS[-1] else _dense_fps(video)
-        if own and _uneven(video, own, n_frames, duration):
-            fps = own
-            while n_frames / duration < fps / 2 * 1.05 and fps > 30 * 1.05:
-                fps /= 2
-            real = fps
     if real != fps:
         logger.warning(f"{name}: declares {fps:.3f} fps but holds {n_frames} frames over {hms(duration)}: "
                        f"stamping at {real:.3f}")
@@ -744,7 +746,8 @@ def output_rate(source_fps: float, stride: int, cfg: RemasterConfig) -> float:
 
 
 def frame_schedule(video: Path, info: dict, cfg: RemasterConfig, original: Path | None = None):
-    from kukkiri.video_io import frame_repeats, packet_times, probe, same_timeline, visible_frames
+    from kukkiri.video_io import capped_repeats, constant_rate, frame_repeats, packet_times, probe, same_timeline
+    from kukkiri.video_io import exceeds_cap, source_timeline, visible_frames
 
     count = visible_frames(video, int(info.get("nb_frames") or 0)) or len(packet_times(video))
     # Remuxing can change r_frame_rate, but it can also repair TS timestamp
@@ -757,15 +760,34 @@ def frame_schedule(video: Path, info: dict, cfg: RemasterConfig, original: Path 
             info = dict(source, stream_duration=source["stream_duration"] or info.get("stream_duration"))
     info = dict(info, nb_frames=count)
 
-    source_fps, stride = stream_rate(info, cfg, video.name, video)
-    fps = output_rate(source_fps, stride, cfg)
-    duration = float(info.get("stream_duration") or 0)
-    repeats = frame_repeats(video, fps, count, duration, stride, source_fps)
-    # Checkpoints address sampled frames. A different mapping would silently
-    # replay the saved bytes at the wrong speed or with different source frames.
-    digest = hashlib.sha256(json.dumps(repeats, separators=(",", ":")).encode()).hexdigest() if repeats else None
+    timeline = source_timeline(video, info, count)
+    if timeline is None:
+        source_fps, stride = stream_rate(info, cfg, video.name, video)
+        fps = output_rate(source_fps, stride, cfg)
+        # A missing PTS has no reliable presentation order, so use a complete
+        # nominal grid when packet timing cannot describe every picture.
+        repeats = frame_repeats(video, fps, count, 0, stride, source_fps, use_pts=False)
+    else:
+        stride, repeats = 1, None
+        cfr = constant_rate(timeline, info.get("fps") or 0)
+        source_fps = cfr or count / timeline.seconds
+        fps = source_fps
+        limit = cfg.max_fps if cfg.max_fps is not None else (30.0 if cfg.ltx else 0.0)
+        # The final picture duration does not indicate a faster cadence.
+        if limit and (cfr > limit if cfr else exceeds_cap(timeline, limit)):
+            fps = limit
+            repeats = capped_repeats(timeline, fps)
+            timeline = None
+        elif cfr:
+            timeline = None
+
+    # Reject checkpoint replay if the picture selection or timing changed.
+    schedule = timeline or repeats
+    digest = hashlib.sha256(json.dumps(schedule, separators=(",", ":")).encode()).hexdigest() if schedule else None
     timing = dict(source_fps=source_fps, fps=fps, stride=stride, frames=count, repeats=digest)
-    return timing, repeats
+    if repeats and 0 in repeats:
+        timing["selected"] = len(repeats) - repeats.count(0)
+    return timing, repeats, timeline
 
 
 def _eta_s(done: int, n_frames: int, since_first_s: float) -> float | None:
@@ -790,7 +812,7 @@ def _one_pass_out_of_memory(e: BaseException) -> bool:
     return oom and _ONE_PASS[0] and os.environ.get("KUKKIRI_LTX_STAGED") is None
 
 
-def _passes_after_oom(restore, live_dir=None):
+def _passes_after_oom(restore):
     try:
         return restore()
     except BaseException as e:
@@ -812,16 +834,12 @@ def _passes_after_oom(restore, live_dir=None):
     torch._dynamo.reset()
     gc.collect()
     torch.cuda.empty_cache()
-    if live_dir:
-        from kukkiri.mux import clear_live
-
-        clear_live(Path(live_dir))
     return restore()
 
 
 def remaster(src: str | Path, dst: str | Path, weights_dir: str | Path, **kwargs) -> RemasterResult:
     kwargs.setdefault("config", RemasterConfig())
-    return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
+    return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs))
 
 
 def _patch_refusal(src: Path, cfg: RemasterConfig, copy: bool, section: bool, ffmpeg: str = "ffmpeg") -> str | None:
@@ -860,15 +878,22 @@ def _drop_stale_patch(path: str | Path) -> None:
                        f"by hand ({e})")
 
 
-def _finish_patch(patcher, failed: list[str], total: int, stride: int) -> str:
+def _finish_patch(patcher, failed: list[str], total: int, stride: int, selected: int | None = None) -> str:
     from kukkiri.patch import fits
 
-    if not failed and total and not fits(patcher.frames, stride, total):
+    if not failed and selected is not None and patcher.frames != selected:
+        patcher.abort()
+        failed.append("the restore did not cover the selected source pictures")
+    if not failed and selected is None and total and not fits(patcher.frames, stride, total):
         patcher.abort()
         failed.append(f"the restore read {patcher.frames * stride} of the video's {total} frames, so it would not apply")
     if not failed:
         try:
-            patcher.close()
+            # Patch metadata counts source slots, including skipped pictures.
+            if selected is None:
+                patcher.close()
+            else:
+                patcher.close(source_slots=-(-total // stride))
         except (OSError, FFmpegError) as e:
             failed.append(str(e))
     if not failed:
@@ -1006,7 +1031,7 @@ def _restore_once(
     input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
     timeline = Path(original) if part and original else src
     src = readable
-    timing, repeats = frame_schedule(src, info, cfg, timeline)
+    timing, repeats, output_timeline = frame_schedule(src, info, cfg, timeline)
     if checkpoint:
         checkpoint.check_timing(timing)
     if expected_timing is not None and expected_timing != timing:
@@ -1063,10 +1088,17 @@ def _restore_once(
     scale_to = None if cfg.vr else _output_size(height, int(info.get("width") or 0), cfg.max_pixels)
     if patch and scale_to:
         patch = _no_patch(patch, "it is restored at a smaller size than its own")
-    if fps != source_fps:
-        logger.info(f"{source_fps:.3f} fps source: restoring 1 frame in {stride} ({fps:.3f} fps out)")
     n_frames = -(-n_frames // stride)
     rng = {"start": frame_range[0], "end": frame_range[1]} if frame_range else {}
+    # Readers select by absolute source index. Tracking and inference use
+    # dense indices, while patch replay needs the original zero-copy slots.
+    source_repeats = repeats
+    if "selected" in timing:
+        rng["selection"] = source_repeats
+        n_frames = timing["selected"]
+        if checkpoint:
+            checkpoint.source_ends = [(i * stride + 1) for i, copies in enumerate(repeats) if copies]
+        logger.info("Selected %d of %d pictures for restoration", n_frames, timing["frames"])
     capped = None
     try:
         if device.nv_video():
@@ -1080,7 +1112,7 @@ def _restore_once(
                 raise RuntimeError("a part of a split restore needs NVIDIA's video decoder")
             os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "2")
             frames = FfmpegFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=_frame_budget(),
-                                      min_window=window, ffmpeg=ffmpeg)
+                                      min_window=window, ffmpeg=ffmpeg, **rng)
     except Exception as e:
         if not device.nv_video():
             raise
@@ -1093,6 +1125,8 @@ def _restore_once(
     n_frames = len(frames) if frame_range else n_frames or len(frames)
     if repeats and frame_range:
         repeats = repeats[-(-frame_range[0] // stride) : -(-frame_range[1] // stride)]
+    if "selected" in timing:
+        repeats = [copies for copies in repeats if copies]
     n_out = sum(repeats) if repeats else n_frames
     if repeats:
         logger.info(f"variable frame rate: {n_frames} frames over {hms(info.get('duration') or 0)} -> {n_out} at {fps:.3f} fps")
@@ -1112,7 +1146,7 @@ def _restore_once(
     mux = _RawPart(dst) if part else LiveMuxer(
         src, dst, fps, n_out / fps, job_locked=True, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
         sar=info.get("sar"), size=(frames.hw[1], frames.hw[0]), rotation=info.get("rotation", 0), codec=cfg.codec,
-        subtitles=subtitles, comment=output_comment(made_with(cfg, weights_dir)),
+        subtitles=subtitles, comment=output_comment(made_with(cfg, weights_dir)), timeline=output_timeline,
     )
     if not part:
         cleanup.callback(mux.kill)
@@ -1134,11 +1168,12 @@ def _restore_once(
     patcher = patch_options = None
     patch_failed: list[str] = []
     if patch:
-        from kukkiri.patch import FFMPEG_READER, GPU_READER, PatchWriter, identity, pack_repeats
+        from kukkiri.patch import FFMPEG_READER, GPU_READER, PatchWriter, identity, pack_repeats, pack_timeline
 
         patch_options = dict(path=Path(patch), width=frames.hw[1], height=frames.hw[0], fps=fps, meta={
-            **made_with(cfg, weights_dir), "source": identity(src), "fps": fps, "stride": stride, "repeats": pack_repeats(repeats),
-            "reader": FFMPEG_READER if isinstance(frames, FfmpegFrameStore) else GPU_READER}, ffmpeg=ffmpeg)
+            **made_with(cfg, weights_dir), "source": identity(src), "fps": fps, "stride": stride, "repeats": pack_repeats(source_repeats),
+            "reader": FFMPEG_READER if isinstance(frames, FfmpegFrameStore) else GPU_READER,
+            **pack_timeline(output_timeline)}, ffmpeg=ffmpeg)
         if not checkpoint:
             patcher = PatchWriter(**patch_options)
     resumed = checkpoint.start if checkpoint else 0
@@ -1364,6 +1399,8 @@ def _restore_once(
         off = list(accumulate(repeats, initial=0))
         tracks = [(off[min(s, len(repeats))], off[min(e, len(repeats))], a) for s, e, a in tracks]
         faces = [(off[min(s, len(repeats))], off[min(e, len(repeats))]) for s, e in faces]
+    if not part:
+        tracks, faces = spans_on_timeline(tracks, faces, output_timeline, round(fps, 3))
     d = {
         **{k: v for k, v in pstats.items() if k not in ("tracks", "face_tracks")},
         "n_windows": source.n_jobs if source else 0,
@@ -1379,13 +1416,17 @@ def _restore_once(
         if patcher and not patch_failed and not checkpoint:
             patcher.abort()
         raise
-    patch_written = _finish_patch(patcher, patch_failed, timing["frames"], stride) if patcher else ""
+    patch_written = _finish_patch(patcher, patch_failed, timing["frames"], stride, timing.get("selected")) if patcher else ""
     publish_live()
     if progress:
         progress(ProgressEvent(100.0, "remux", n_frames, n_frames, 0.0))
+    if output_timeline and not part:
+        duration_s = sum(output_timeline.durations[:done]) / output_timeline.clock
+    else:
+        duration_s = (sum(repeats[:done]) if repeats else done) / fps
     return RemasterResult(
         output=str(dst),
-        duration_s=float(info.get("duration") or (n_frames / fps if fps else 0.0)),
+        duration_s=duration_s,
         frames=n_frames,
         frames_touched=int(d.get("n_frames_touched", 0)),
         n_tracks=int(d.get("n_tracks", 0)),

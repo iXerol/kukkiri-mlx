@@ -62,20 +62,11 @@ video VAE from [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/
 
 #### Resume an interrupted Apple Silicon restore
 
-Both kiyo-v4 (MPS) and kiyo-ltx (MLX) use the same checkpoint format.
-Run the job again with the same input, output path, model and settings.
-The app and CLI save completed video segments about every two seconds of output
-in `<output>.kukkiri-resume/` next to the destination. The directory also holds
-patch segments when enabled, compressed detections and lossless model output
-needed for overlapping clips. Keep it private and allow extra disk space.
-The watchable `.part` file can be rebuilt from these segments.
-
-Each completed segment records its frame range and checksums in `index.json`.
-On restart, kukkiri discards the unfinished `pending/` segment, replays the
-encoded segments and reads the source again to reconstruct tracking from
-saved detections. It reuses unblended crops for overlap blending and, for
-kiyo-ltx, temporal conditioning. Only missing clips run through the model.
-The directory is removed after success. To start over, use `--restart` or remove the recovery directory while the job is stopped.
+The app and CLI save checkpoints for kiyo-v4 (MPS) and kiyo-ltx (MLX) in
+`<output>.kukkiri-resume/` beside the destination. Run the same job again with
+the same input, output path, model and settings to resume. See
+[Restore recovery and timing](docs/restore-recovery.md) for the files to keep
+and how to start over.
 
 #### Build a local Mac app
 
@@ -141,10 +132,10 @@ For `restored.mp4`, look for completed video in `restored.unfinished.mp4` or a n
 copy such as `restored.unfinished.2.mp4`. If the file could not be moved, check
 `restored.mp4.part`. Keep any recovery directory for a later manual resume.
 
-For variable frame rate video, kukkiri uses presentation timestamps to place pictures
-on a constant output frame grid. It repeats or drops pictures as needed to preserve
-playback timing. The kiyo-ltx default caps that grid at 30 fps. Use `--keep-fps`
-to use the detected source rate instead.
+Kukkiri can preserve variable frame rate video, including the timing of the last
+picture. By default kiyo-ltx maps sources above 30 fps to a 30 fps output grid.
+Use `--keep-fps` to preserve the source timing at higher rates. See [Restore recovery and timing](docs/restore-recovery.md)
+for details on rate selection and stream alignment.
 
 | Option | |
 |---|---|
@@ -152,7 +143,7 @@ to use the detected source rate instead.
 | `--sensitivity high` / `low` | `high` also finds faint or small mosaics (and may touch things that are not mosaics), `low` makes fewer false finds |
 | `--max-1080p` | restore sources above 1080p (4K) at 1080p: faster, smaller files |
 | `--ltx-strength 0.7` | kiyo-ltx: how strongly its restoration training applies (default 1.0; 0.7 to 1.2 recommended). Lower invents less detail but restores less firmly |
-| `--keep-fps` | kiyo-ltx: keep sources above 30 fps at their full rate (about twice as slow; by default 59.94 becomes 29.97) |
+| `--keep-fps` | kiyo-ltx preserves source timing, including variable frame rates |
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
 | `--vr sbs` | side-by-side 180° VR video ([details](docs/vr.md)) |
 | `--patch` | also write a small patch file; `kukkiri apply` rebuilds the restored video from it and the original, no GPU needed (alpha, [details](docs/patches.md)) |
