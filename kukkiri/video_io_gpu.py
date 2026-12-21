@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from itertools import pairwise
 from pathlib import Path
 
 import torch
@@ -107,10 +108,16 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     if only_check:
         return None
     out = Path(out_dir) / "source_readable.mp4"
-    from kukkiri.video_io import ENCODE_MAX_SIDE, mp4_timing_args
+    from kukkiri.video_io import ENCODE_MAX_SIDE, mp4_timing_args, packet_times
 
     vcodec = ["-c:v", "copy"]
-    if video_ok and "mpegts" in formats:
+    pts = packet_times(video) if video_ok else ()
+    if any(a == b for a, b in pairwise(pts)):
+        # An MP4 stream copy also needs strictly increasing DTS. Advance
+        # overlapping decode times by one tick while retaining picture order.
+        dts = r"if(isnan(PREV_OUTDTS)\,DTS\,max(DTS\,PREV_OUTDTS+1))"
+        vcodec += ["-bsf:v", rf"setts=pts=max(PTS\,{dts}):dts={dts}:duration=max(DURATION\,1)"]
+    elif video_ok and "mpegts" in formats:
         # Keep the last sample inside the edit list without replacing B-frame
         # presentation times with decode times (the default for setts).
         vcodec += ["-bsf:v", r"setts=pts=PTS:dts=DTS:duration=max(DURATION\,1)"]
@@ -268,6 +275,7 @@ class SharedFrameStore:
         stride: int = 1,
         start: int = 0,
         end: int | None = None,
+        selection: list[int] | None = None,
     ):
         import PyNvVideoCodec as nvc
         from PyNvVideoCodec.decoders.SimpleDecoder import SimpleDecoder
@@ -282,6 +290,7 @@ class SharedFrameStore:
                 self.dec.seek_to_index(start)
         self._src = start
         self.n = len(range(-(-start // stride) * stride, total if end is None else end, stride))
+        self._select(selection, start, end)
         self.hw = _decoded_hw(video, meta, gpu_id)
         self.fps = float(meta.average_fps) / stride
         self.device, self.batch = device, batch
@@ -296,6 +305,17 @@ class SharedFrameStore:
         self._done = False
         self._stopped = False
         self.decoded = 0
+
+    def _select(self, selection, start, end):
+        self.selection = selection
+        if selection is not None:
+            lo = -(-start // self.stride)
+            hi = -(-end // self.stride) if end is not None else len(selection)
+            self.n = hi - lo - selection[lo:hi].count(0)
+
+    def _keep(self, index):
+        slot, remainder = divmod(index, self.stride)
+        return not remainder and (self.selection is None or slot >= len(self.selection) or self.selection[slot] > 0)
 
     def __len__(self) -> int:
         return self.n
@@ -312,7 +332,7 @@ class SharedFrameStore:
                 if want <= 0:
                     return
                 first = self._src
-                batch, got = _decode(self, want, keep=lambda k: (first + k) % self.stride == 0)
+                batch, got = _decode(self, want, keep=lambda k: self._keep(first + k))
                 if not got:
                     return
                 self._src += got

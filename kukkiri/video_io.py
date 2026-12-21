@@ -18,6 +18,7 @@ import numpy as np
 
 from kukkiri.errors import FFmpegError
 from kukkiri.constants import DEFAULT_CRF, FRAME_EXT
+from kukkiri.mux import FrameTimeline
 from kukkiri.tools import tool
 
 logger = logging.getLogger(__name__)
@@ -157,15 +158,6 @@ def _cadence_fps(video: Path) -> float | None:
     return rate if off <= max(0.1, 2 / rate) else None
 
 
-def _dense_fps(video: Path) -> float | None:
-    pts = np.unique(packet_times(video))
-    if len(pts) <= 10:
-        return None
-    rate = float(np.percentile(10 / (pts[10:] - pts[:-10]), 90))
-    near = min(STANDARD_FPS, key=lambda r: abs(r - rate))
-    return near if abs(near - rate) <= 0.03 * rate else next((r for r in STANDARD_FPS if r > rate), STANDARD_FPS[-1])
-
-
 def plausible_fps(declared: float, n_frames: int, duration: float, video: Path | None = None) -> float:
     if not (declared and n_frames and duration):
         return declared
@@ -190,32 +182,38 @@ class _PacketTiming(NamedTuple):
     pts: tuple[float, ...]
     discarded: int
     complete_packets: int
+    ticks: tuple[int, ...]
+    tail: int
 
 
 @functools.lru_cache(maxsize=4)
 def _read_times(video: Path, size: int, mtime_ns: int) -> _PacketTiming:
     # Include file state in the cache key when a source is replaced between runs.
     proc = subprocess.run(
-        [tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
+        [tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,pts_time,duration,flags", "-of", "csv=p=0",
          str(video)],
         capture_output=True, text=True, check=True,
     )
-    pts = []
+    samples = []
     discarded = packets = 0
     last_corrupt = False
     for line in proc.stdout.splitlines():
-        t, _, rest = line.partition(",")
-        flags = rest.partition(",")[0]
+        fields = line.split(",")
+        if len(fields) < 4:
+            continue
+        tick, t, duration, flags = fields[:4]
         if "D" in flags:
             discarded += 1
-        elif t:
+        elif tick:
             packets += 1
             last_corrupt = "C" in flags
-            if t != "N/A":
-                pts.append(float(t))
+            if tick != "N/A":
+                samples.append((int(tick), float(t), int(duration) if duration not in ("N/A", "") else 0))
     # The demuxer marks a partially present final sample as corrupt. Count
     # packets in decode order before sorting by presentation time for B-frames.
-    return _PacketTiming(tuple(sorted(pts)), discarded, packets - int(last_corrupt))
+    samples.sort(key=lambda sample: sample[0])
+    return _PacketTiming(tuple(s[1] for s in samples), discarded, packets - int(last_corrupt),
+                         tuple(s[0] for s in samples), samples[-1][2] if samples else 0)
 
 
 def _packet_timing(video: Path) -> _PacketTiming:
@@ -226,10 +224,10 @@ def _packet_timing(video: Path) -> _PacketTiming:
 def visible_frames(video: Path, declared: int) -> int:
     # Edit lists can hide preroll. Never treat missing packets as intentional cuts.
     try:
-        discarded = _packet_timing(video).discarded
+        packets = _packet_timing(video)
     except (OSError, subprocess.CalledProcessError, ValueError):
         return declared
-    return max(0, declared - discarded)
+    return max(0, declared - packets.discarded) if declared else packets.complete_packets
 
 
 def short_tail(video: Path, decoded: int) -> bool:
@@ -252,6 +250,78 @@ def packet_times(video: Path) -> tuple[float, ...]:
         return ()
 
 
+def source_timeline(video: Path, info: dict, frames: int) -> FrameTimeline | None:
+    try:
+        clock = Fraction(info.get("time_base") or "0")
+        packets = _packet_timing(video)
+    except (OSError, subprocess.CalledProcessError, ValueError, ZeroDivisionError):
+        return None
+    if clock <= 0 or not packets.ticks:
+        return None
+    if frames != len(packets.ticks):
+        logger.warning("%s: incomplete picture timestamps, using a constant-rate fallback", video.name)
+        return None
+
+    ticks = np.asarray(packets.ticks, dtype=np.int64)
+    pts = (ticks - ticks[0]) * clock.numerator
+    if np.any(np.diff(pts) == 0):
+        logger.warning("%s: duplicate picture timestamps, spacing coincident pictures by one tick", video.name)
+        index = np.arange(len(pts))
+        pts = np.maximum.accumulate(pts - index) + index
+    tail = packets.tail * clock.numerator
+    if tail <= 0:
+        tail = round(float(info.get("stream_duration") or 0) * clock.denominator) - int(pts[-1])
+    if tail <= 0:
+        tail = int(pts[-1] - pts[-2]) if len(pts) > 1 else round(clock.denominator / (info.get("avg_fps") or 30))
+    return FrameTimeline(clock.denominator, tuple(np.diff(pts, append=int(pts[-1]) + max(1, tail)).tolist()))
+
+
+def constant_rate(timeline: FrameTimeline, nominal: float) -> float | None:
+    """Recognize a single grid within timestamp rounding error."""
+    durations = timeline.durations
+    if len(durations) < 2:
+        return None
+    end = sum(durations)
+    measured = len(durations) * timeline.clock / end
+    candidates = sorted((r for r in (*STANDARD_FPS, nominal) if r > 0), key=lambda r: abs(r - measured))
+    pts = np.cumsum(durations)
+    frames = np.arange(1, len(durations) + 1)
+    tolerance = min(1, timeline.clock / 1000) + 1e-5
+    for rate in (*candidates, measured):
+        if (abs(rate - measured) <= 0.02 * measured
+                and np.max(np.abs(pts - frames * timeline.clock / rate)) <= tolerance):
+            return rate
+    return None
+
+
+def exceeds_cap(timeline: FrameTimeline, fps: float) -> bool:
+    """Allow timestamp quantization without hiding sustained excess cadence."""
+    rate = Fraction(fps).limit_denominator(1001)
+    period = timeline.clock * rate.denominator
+    # Two rounded endpoints can differ from their true interval by less
+    # than one tick. Never allow more than a millisecond of uncertainty.
+    tolerance = min(rate.numerator, (timeline.clock * rate.numerator + 999) // 1000)
+    deficit = 0
+    for ticks in timeline.durations[:-1]:
+        deficit = max(0, deficit + period - ticks * rate.numerator)
+        if deficit >= tolerance:
+            return True
+    return False
+
+
+def capped_repeats(timeline: FrameTimeline, fps: float) -> list[int]:
+    """Floor source PTS onto the output grid. The last picture in each slot wins."""
+    from itertools import accumulate
+
+    rate = Fraction(fps).limit_denominator(1001)
+    scale = timeline.clock * rate.denominator
+    bounds = [0, *(t * rate.numerator // scale for t in accumulate(timeline.durations))]
+    # Include a slot for the last picture even when its remaining time is
+    # shorter than one output frame.
+    bounds[-1] = max(bounds[-1], bounds[-2] + 1)
+    return [b - a for a, b in zip(bounds, bounds[1:])]
+
+
 def same_timeline(original: tuple[float, ...], converted: tuple[float, ...]) -> bool:
     if not original or len(original) != len(converted):
         return False
@@ -267,12 +337,12 @@ def uniform_spacing(video: Path, fps: float) -> bool:
 
 
 def frame_repeats(video: Path, fps: float, n_frames: int, duration: float, stride: int = 1,
-                  source_fps: float | None = None) -> list[int] | None:
+                  source_fps: float | None = None, *, use_pts: bool = True) -> list[int] | None:
     kept = -(-n_frames // stride)
     resample = source_fps is not None and abs(source_fps / stride - fps) > 1e-6
     if not fps:
         return None
-    pts = np.asarray(packet_times(video))
+    pts = np.asarray(packet_times(video) if use_pts else ())
     if len(pts) and (not n_frames or len(pts) == n_frames):
         pts = pts[::stride]
         kept = len(pts)

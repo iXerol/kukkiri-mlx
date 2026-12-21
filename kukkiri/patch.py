@@ -11,7 +11,7 @@ from pathlib import Path
 from kukkiri.errors import Explained, FFmpegError, SourceDecodeError
 from kukkiri.tools import tool
 
-FORMAT, VERSION = "kukkiri-patch", 1
+FORMAT, VERSION = "kukkiri-patch", 2
 PATCH_TAG = "KUKKIRI_PATCH"
 SUFFIX = ".patch.mkv"
 PATCH_CRF = 24
@@ -64,7 +64,7 @@ def starts_unshown(video: Path) -> bool:
     return "D" in proc.stdout.strip().split("\n")[0]
 
 
-def pack_repeats(repeats: list[int] | None) -> list[list[int]] | None:
+def pack_repeats(repeats: list[int] | tuple[int, ...] | None) -> list[list[int]] | None:
     if not repeats:
         return None
     runs: list[list[int]] = []
@@ -78,6 +78,29 @@ def pack_repeats(repeats: list[int] | None) -> list[list[int]] | None:
 
 def unpack_repeats(runs: list[list[int]] | None) -> list[int] | None:
     return [r for n, r in runs for _ in range(n)] if runs else None
+
+
+def pack_timeline(timeline) -> dict:
+    if timeline is None:
+        return {}
+    return {"timeline": {"clock": timeline.clock, "durations": pack_repeats(timeline.durations)}}
+
+
+def unpack_timeline(meta: dict, frames: int):
+    from kukkiri.mux import FrameTimeline
+
+    if "timeline" not in meta and int(meta.get("version", 1)) < 2:
+        return None
+    try:
+        clock = meta["timeline"]["clock"]
+        runs = meta["timeline"]["durations"]
+        if (type(clock) is not int or not 0 < clock <= 2**31 - 1
+                or any(type(d) is not int or type(n) is not int or d <= 0 or n <= 0 for n, d in runs)
+                or sum(n for n, _ in runs) != frames):
+            raise ValueError
+    except (TypeError, ValueError, KeyError):
+        raise PatchMismatch("Invalid video timeline in the patch") from None
+    return FrameTimeline(clock, tuple(unpack_repeats(runs)))
 
 
 def frame_plan(n_out: int, stride: int = 1, repeats: list[int] | None = None) -> list[tuple[int, int]]:
@@ -154,10 +177,10 @@ class PatchWriter:
         if self._p.wait() != 0:
             raise FFmpegError(self._errors())
 
-    def close(self) -> None:
+    def close(self, source_slots: int | None = None) -> None:
         try:
             self.finish_encoding()
-            mux_patch(self.path, self.meta, self.frames, self.ffmpeg, ["-i", str(self._coded)])
+            mux_patch(self.path, self.meta, source_slots or self.frames, self.ffmpeg, ["-i", str(self._coded)])
         finally:
             self._coded.unlink(missing_ok=True)
 
@@ -169,6 +192,8 @@ class PatchWriter:
     def abort(self) -> None:
         self._p.kill()
         self._p.wait()
+        with suppress(OSError):
+            self._p.stdin.close()
         for p in (self._part, self._coded):
             p.unlink(missing_ok=True)
 
@@ -177,7 +202,22 @@ def mux_patch(path, metadata, frames, ffmpeg, inputs):
     meta = path.with_name(path.name + ".txt.part")
     part = path.with_name(path.name + ".part")
     try:
-        tag = json.dumps({"format": FORMAT, "version": VERSION, **metadata, "frames": frames}, separators=(",", ":"))
+        timeline = metadata.get("timeline")
+        version = VERSION if timeline else 1
+        if timeline:
+            # A tolerated short decode may omit the last source pictures.
+            remaining = frames
+            durations = []
+            for count, ticks in timeline["durations"]:
+                if not remaining:
+                    break
+                count = min(remaining, count)
+                durations.append([count, ticks])
+                remaining -= count
+            if remaining:
+                raise FFmpegError("The patch has more pictures than its video timeline")
+            metadata = {**metadata, "timeline": {**timeline, "durations": durations}}
+        tag = json.dumps({"format": FORMAT, "version": version, **metadata, "frames": frames}, separators=(",", ":"))
         meta.write_text(_ffmetadata({PATCH_TAG: tag}), encoding="utf-8")
         r = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-nostdin", *inputs, "-f", "ffmetadata",
                             "-i", str(meta), "-map", "0", "-c", "copy", "-map_metadata", "1", "-f", "matroska",
@@ -234,6 +274,7 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
     original, patch, dst = Path(original), Path(patch), Path(dst)
     meta, n_out = read_patch(patch)
     check_source(original, meta)
+    timeline = unpack_timeline(meta, n_out)
     info = probe(original)
     w, h, fps = info["width"], info["height"], float(meta["fps"])
     stride = int(meta.get("stride", 1))
@@ -254,7 +295,7 @@ def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtit
             *frame_rate_mode(ffmpeg, "passthrough"), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]
     expected = visible_frames(original, info["nb_frames"])
     mux = LiveMuxer(original, dst, fps, n_out / fps, ffmpeg=ffmpeg, sar=info.get("sar"), size=(w, h),
-                    rotation=info.get("rotation", 0), subtitles=subtitles, comment=output_comment(meta))
+                    rotation=info.get("rotation", 0), subtitles=subtitles, comment=output_comment(meta), timeline=timeline)
     errs = []
     procs = []
 

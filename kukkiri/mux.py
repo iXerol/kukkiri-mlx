@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import re
@@ -14,11 +15,21 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from fractions import Fraction
 from pathlib import Path
+from typing import NamedTuple
 
 SEGMENT_S = 4
 HLS_TIME = 0.5
 FRAGMENT_S = 2
 logger = logging.getLogger(__name__)
+
+
+class FrameTimeline(NamedTuple):
+    clock: int
+    durations: tuple[int, ...]
+
+    @property
+    def seconds(self) -> float:
+        return sum(self.durations) / self.clock
 
 
 def exact_frame_times(fps: float) -> tuple[str, list[str]]:
@@ -196,15 +207,18 @@ class _PacketMuxer:
         self.control = None
         self.video_offset = 0.0
 
-    def _run(self, src: Path, output: Path | io.IOBase, fps: float, duration_s: float, codec: str) -> None:
+    def _run(self, src: Path, output: Path | io.IOBase, fps: float, duration_s: float, codec: str,
+             timeline: FrameTimeline | None = None) -> None:
         try:
             import av
 
             r = Fraction(fps).limit_denominator(1001)
-            tb = 1 / r
+            tb = Fraction(1, timeline.clock) if timeline else 1 / r
             vin = av.open(self._read, format=codec, options={"framerate": f"{r.numerator}/{r.denominator}"})
-            out = av.open(str(output) if isinstance(output, Path) else output, "w", format="mp4",
-                          options={"movflags": "delay_moov+default_base_moof+frag_keyframe", "frag_duration": str(FRAGMENT_S * 1000000)})
+            options = {"movflags": "delay_moov+default_base_moof+frag_keyframe", "frag_duration": str(FRAGMENT_S * 1000000)}
+            if timeline:
+                options["video_track_timescale"] = str(timeline.clock)
+            out = av.open(str(output) if isinstance(output, Path) else output, "w", format="mp4", options=options)
             ain = av.open(str(src))
 
             def streams(o) -> tuple:
@@ -277,15 +291,17 @@ class _PacketMuxer:
                     mux(pending, pending.stream.index)
                     pending = next(packets, None)
 
+            at = 0
             for pkt in vin.demux(vin.streams.video[0]):
                 if pkt.size == 0:
                     continue
                 pkt.time_base = tb
-                pkt.pts = pkt.dts = self.frames
-                pkt.duration = 1
+                pkt.pts = pkt.dts = at
+                pkt.duration = timeline.durations[self.frames] if timeline else 1
+                at += pkt.duration
                 mux(pkt)
                 self.frames += 1
-                audio_until(float(self.frames * tb))
+                audio_until(float(at * tb))
             if self.control is not None:
                 # The parent sends the final playlist policy before closing stdin.
                 policy = os.read(self.control, 1)
@@ -313,7 +329,8 @@ class _PacketMuxer:
 class GrowingMp4:
 
     def __init__(self, src: Path, out: Path, fps: float, duration_s: float, codec: str = "h264",
-                 live_dir: Path | None = None, sar: tuple[int, int] | None = None):
+                 live_dir: Path | None = None, sar: tuple[int, int] | None = None,
+                 timeline: FrameTimeline | None = None):
         self._error = None
         self._proc = None
         if sys.platform == "darwin":
@@ -327,11 +344,20 @@ class GrowingMp4:
             try:
                 # Bind the worker to this attempt's inode before releasing
                 # the job lock, even if the parent dies during worker startup.
-                with out.open("xb") as part:
+                with ExitStack() as files:
+                    part = files.enter_context(out.open("xb"))
                     fd = part.fileno()
+                    timing_fd = ""
+                    inherited = (control, fd)
+                    if timeline:
+                        timing = files.enter_context(tempfile.TemporaryFile())
+                        timing.write(json.dumps(timeline, separators=(",", ":")).encode())
+                        timing.seek(0)
+                        inherited += (timing.fileno(),)
+                        timing_fd = str(timing.fileno())
                     self._proc = subprocess.Popen(
                         [sys.executable, "-m", "kukkiri.mux", str(src), str(fd), str(fps), str(duration_s), codec,
-                         str(live_dir) if live_dir else "", sar_num, sar_den, str(control)], pass_fds=(control, fd),
+                         str(live_dir) if live_dir else "", sar_num, sar_den, str(control), timing_fd], pass_fds=inherited,
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
                     )
             except BaseException:
@@ -345,7 +371,8 @@ class GrowingMp4:
         rfd, wfd = os.pipe()
         self.stdin = os.fdopen(wfd, "wb")
         self._worker = _PacketMuxer(_PipeReader(rfd), live_dir, sar)
-        self._thread = threading.Thread(target=self._worker._run, args=(Path(src), Path(out), fps, duration_s, codec), daemon=True)
+        self._thread = threading.Thread(target=self._worker._run, args=(Path(src), Path(out), fps, duration_s, codec, timeline),
+                                        daemon=True)
         self._thread.start()
 
     def close(self, stopping: bool = False, resumable: bool = False) -> None:
@@ -465,6 +492,7 @@ class LiveMuxer:
         comment: str | None = None,
         *,
         job_locked: bool = False,
+        timeline: FrameTimeline | None = None,
     ):
         self.src, self.dst, self.live_dir = Path(src), Path(dst), Path(live_dir) if live_dir else None
         self.subtitles = Path(subtitles) if subtitles else None
@@ -476,12 +504,14 @@ class LiveMuxer:
             n, d = sar
             dar = Fraction(size[0] * n, size[1] * d)
             aspect = f"{dar.numerator}:{dar.denominator}"
-        self.cut = ["-t", f"{duration_s:.3f}"]
+        self.cut = ["-t", f"{timeline.seconds:.6f}" if timeline else f"{duration_s:.3f}"]
         self.final = ["-bsf:v", f"{codec}_metadata=sample_aspect_ratio={sar[0]}/{sar[1]}", "-aspect", aspect] if sar else []
         if codec == "hevc":
             self.final += ["-tag:v", "hvc1"]
         if comment:
             self.final += ["-metadata", f"comment={comment}"]
+        if timeline and self.dst.suffix.lower() in (".mp4", ".mov"):
+            self.final += ["-video_track_timescale", str(timeline.clock)]
         from kukkiri.split import JobBusy, output_lock
 
         # Restores already hold the job lock. Standalone muxers (including
@@ -512,7 +542,8 @@ class LiveMuxer:
                 except (JobBusy, OSError) as e:
                     logger.warning(f"the live stream stopped: {e!r}; the restore goes on")
                     self.live_dir = live = None
-            self.growing = GrowingMp4(self.src, self.video_only, fps, duration_s, codec, live, sar)
+            self.growing = GrowingMp4(self.src, self.video_only, fps, timeline.seconds if timeline else duration_s,
+                                     codec, live, sar, timeline)
             self.stdin = self.growing.stdin
             self._resources = stack.pop_all()
 
@@ -667,12 +698,17 @@ class LiveMuxer:
 
 
 if __name__ == "__main__":
-    src, fd, fps, duration, codec, live_dir, sar_num, sar_den, control = sys.argv[1:]
+    src, fd, fps, duration, codec, live_dir, sar_num, sar_den, control, timing_fd = sys.argv[1:]
+    timeline = None
+    if timing_fd:
+        with os.fdopen(int(timing_fd), "rb") as timing:
+            clock, durations = json.load(timing)
+        timeline = FrameTimeline(clock, tuple(durations))
     sar = (int(sar_num), int(sar_den)) if sar_num else None
     worker = _PacketMuxer(sys.stdin.buffer, Path(live_dir) if live_dir else None, sar)
     worker.control = int(control)
     with os.fdopen(int(fd), "wb", buffering=0) as output:
-        worker._run(Path(src), output, float(fps), float(duration), codec)
+        worker._run(Path(src), output, float(fps), float(duration), codec, timeline)
     if worker.error:
         raise worker.error
     print(worker.video_offset)
