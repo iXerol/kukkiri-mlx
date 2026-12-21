@@ -132,10 +132,9 @@ For `restored.mp4`, look for completed video in `restored.unfinished.mp4` or a n
 copy such as `restored.unfinished.2.mp4`. If the file could not be moved, check
 `restored.mp4.part`. Keep any recovery directory for a later manual resume.
 
-For variable frame rate video, kukkiri uses presentation timestamps to place pictures
-on a constant output frame grid. It repeats or drops pictures as needed to preserve
-playback timing. The kiyo-ltx default caps that grid at 30 fps. Use `--keep-fps`
-to use the detected source rate. See [Restore recovery and timing](docs/restore-recovery.md)
+Kukkiri can preserve variable frame rate video, including the timing of the last
+picture. By default kiyo-ltx maps sources above 30 fps to a 30 fps output grid.
+Use `--keep-fps` to preserve the source timing at higher rates. See [Restore recovery and timing](docs/restore-recovery.md)
 for details on rate selection and stream alignment.
 
 | Option | |
@@ -144,7 +143,7 @@ for details on rate selection and stream alignment.
 | `--sensitivity high` / `low` | `high` also finds faint or small mosaics (and may touch things that are not mosaics), `low` makes fewer false finds |
 | `--max-1080p` | restore sources above 1080p (4K) at 1080p: faster, smaller files |
 | `--ltx-strength 0.7` | kiyo-ltx: how strongly its restoration training applies (default 1.0; 0.7 to 1.2 recommended). Lower invents less detail but restores less firmly |
-| `--keep-fps` | kiyo-ltx: keep sources above 30 fps at their full rate (about twice as slow; by default 59.94 becomes 29.97) |
+| `--keep-fps` | kiyo-ltx preserves source timing, including variable frame rates |
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
 | `--vr sbs` | side-by-side 180° VR video ([details](docs/vr.md)) |
 | `--patch` | also write a small patch file; `kukkiri apply` rebuilds the restored video from it and the original, no GPU needed (alpha, [details](docs/patches.md)) |
