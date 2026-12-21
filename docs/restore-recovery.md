@@ -26,11 +26,19 @@ During a run, GUI **Watch** uses the growing `.part` file. The optional CLI flag
 
 | Setting | Output cadence |
 | --- | --- |
-| kiyo-v4 default | Detected source rate |
-| kiyo-ltx default | Detected source rate capped at 30 fps. An evenly spaced 59.94 fps input can be sampled at 29.97 fps. |
-| kiyo-ltx with `--keep-fps` or the matching app checkbox | Detected source rate without the 30 fps cap |
+| kiyo-v4 default | Source presentation timing |
+| kiyo-ltx default | Source timing up to 30 fps. Faster sources use a 30 fps grid. |
+| kiyo-ltx with `--keep-fps` or the matching app checkbox | Source presentation timing, including variable frame rates |
 
-The rate reported in the container can disagree with the timing of its pictures. Rate selection considers frame counts, stream duration and packet timestamps. For variable frame rate input, presentation timestamps determine which pictures appear on the constant-rate output grid. A picture may appear more than once or be skipped. Keeping the source rate in this mode preserves the detected cadence and playback timing on that grid.
+For constant frame rate video, a standard rate such as 29.97 can be used when it matches the observed grid within timestamp rounding error. For variable frame rate video, each picture keeps its presentation timestamp relative to the first visible picture, including the duration of the final picture. MP4 preserves the source timestamp resolution. FFmpeg's Matroska muxer rounds timestamps to milliseconds.
+
+To detect bursts above the cap, kukkiri compares elapsed time across consecutive intervals with the time those intervals would take at 30 fps. It allows less than one clock tick of rounding error, up to one millisecond. This keeps alternating 33 and 34 ms intervals intact while detecting sustained 33 ms intervals.
+
+When a source exceeds the cap, kukkiri rounds each picture's presentation time down to its position on the 30 fps grid. If several pictures fall into one slot, the last one wins. Empty slots hold the preceding selected picture. For example, a 60 fps opening followed by a 20 fps section keeps both original cadences with `--keep-fps`, while the capped output uses a 30 fps grid across the video.
+
+The decoder still reads the source stream to check for errors. Only selected pictures enter detection and restoration. A picture held across several output slots is processed once. Checkpoints count selected pictures and record the corresponding source position. Patches retain the full selection schedule, including skipped pictures, so replay uses the same originals.
+
+Missing PTS trigger a constant-rate fallback based on available metadata, since the missing pictures cannot reliably be placed in presentation order. Duplicate PTS are spaced by one source clock tick to keep the picture order. Patches carry the VFR timing in their metadata so applying one to the original uses the same presentation times.
 
 Final muxing uses the video time origin to align copied audio and supported subtitles. When a compatibility conversion shifts both audio and video, for example when it normalizes a transport stream timestamp discontinuity, the corrected timeline is used. Audio may need conversion during compatibility preparation if its codec cannot be copied into the intermediate MP4.
 
