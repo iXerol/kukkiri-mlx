@@ -135,7 +135,7 @@ def test_the_description_comes_back_as_written(tmp_path):
     repeats = patch.pack_repeats([1, 2, 0] * 4000)
     made = _write(tmp_path / "a.patch.mkv", src, 3, model="kiyo; a=b #c \\ d", repeats=repeats, stride=2)
     meta, n = patch.read_patch(made)
-    assert n == 3 and meta["format"] == patch.FORMAT and meta["version"] == patch.VERSION and meta["frames"] == 3
+    assert n == 3 and meta["format"] == patch.FORMAT and meta["version"] == 1 and meta["frames"] == 3
     assert meta["model"] == "kiyo; a=b #c \\ d" and meta["repeats"] == repeats and meta["stride"] == 2
     assert meta["source"] == patch.identity(src)
     streams = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height",
@@ -269,8 +269,7 @@ def test_apply_refuses_another_video(tmp_path):
 
 def test_a_patch_of_a_newer_format_says_to_update(tmp_path, monkeypatch):
     src = _video(tmp_path / "a.mp4")
-    monkeypatch.setattr(patch, "VERSION", 2)
-    made = _write(tmp_path / "a.patch.mkv", src, 2)
+    made = _write(tmp_path / "a.patch.mkv", src, 2, timeline={"clock": 1000, "durations": [[2, 40]]})
     monkeypatch.setattr(patch, "VERSION", 1)
     with pytest.raises(patch.PatchMismatch, match="newer kukkiri"):
         patch.read_patch(made)

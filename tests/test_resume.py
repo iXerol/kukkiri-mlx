@@ -72,7 +72,8 @@ class V4Model:
 @pytest.mark.parametrize("decode_stop", [None, 144, 147], ids=["writer", "decode", "short-batch"])
 def test_resume_stream_and_patch(tmp_path, monkeypatch, ltx, decode_stop):
     src, dst, patch = tmp_path / "src.mp4", tmp_path / "out.mp4", tmp_path / "out.patch.mkv"
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=256x192:r=30:d=10",
+    rate = 60 if ltx and not decode_stop else 30
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"color=s=256x192:r={rate}:d=10",
                     "-f", "lavfi", "-i", "sine=d=10", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
     monkeypatch.setenv("KUKKIRI_DEVICE", "mps")
     monkeypatch.setenv("KUKKIRI_PRIMARY_BATCH", "1")
@@ -109,6 +110,7 @@ def test_resume_stream_and_patch(tmp_path, monkeypatch, ltx, decode_stop):
     cp = resume.Checkpoint(resume.resume_dir(dst))
     # A continuing track has only one confirmed 96-frame clip with a 12-frame overlap.
     assert cp.start == (84 if decode_stop else 120) and len(cp.parts) == 2
+    assert cp.source_end == cp.start * (rate // 30)
     assert cp.clips and all(last >= cp.start for last in cp.clips.values())
     if decode_stop:
         assert detector.count == decode_stop and len(model.calls) == 1
@@ -123,7 +125,8 @@ def test_resume_stream_and_patch(tmp_path, monkeypatch, ltx, decode_stop):
         assert [i for i, _ in model.calls] == [0, 84, 168, 252]
     else:
         assert model.calls == [96, 96, 96, 48]
-    assert read_patch(patch)[1] == 300
+    meta, output_frames = read_patch(patch)
+    assert output_frames == 300 and meta["frames"] == rate * 10
     assert not resume.resume_dir(dst).exists()
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(dst), "-map", "0:a", "-map", "0:v",
                     "-f", "null", "-"], check=True)

@@ -275,6 +275,7 @@ class SharedFrameStore:
         stride: int = 1,
         start: int = 0,
         end: int | None = None,
+        selection: list[int] | None = None,
     ):
         import PyNvVideoCodec as nvc
         from PyNvVideoCodec.decoders.SimpleDecoder import SimpleDecoder
@@ -289,6 +290,7 @@ class SharedFrameStore:
                 self.dec.seek_to_index(start)
         self._src = start
         self.n = len(range(-(-start // stride) * stride, total if end is None else end, stride))
+        self._select(selection, start, end)
         self.hw = _decoded_hw(video, meta, gpu_id)
         self.fps = float(meta.average_fps) / stride
         self.device, self.batch = device, batch
@@ -303,6 +305,17 @@ class SharedFrameStore:
         self._done = False
         self._stopped = False
         self.decoded = 0
+
+    def _select(self, selection, start, end):
+        self.selection = selection
+        if selection is not None:
+            lo = -(-start // self.stride)
+            hi = -(-end // self.stride) if end is not None else len(selection)
+            self.n = hi - lo - selection[lo:hi].count(0)
+
+    def _keep(self, index):
+        slot, remainder = divmod(index, self.stride)
+        return not remainder and (self.selection is None or slot >= len(self.selection) or self.selection[slot] > 0)
 
     def __len__(self) -> int:
         return self.n
@@ -319,7 +332,7 @@ class SharedFrameStore:
                 if want <= 0:
                     return
                 first = self._src
-                batch, got = _decode(self, want, keep=lambda k: (first + k) % self.stride == 0)
+                batch, got = _decode(self, want, keep=lambda k: self._keep(first + k))
                 if not got:
                     return
                 self._src += got

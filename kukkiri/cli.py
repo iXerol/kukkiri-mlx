@@ -1019,8 +1019,8 @@ def _estimate(args) -> int:
     import json
 
     from kukkiri import estimate
-    from kukkiri.remaster import RemasterConfig, stream_rate
-    from kukkiri.video_io import packet_times, probe, visible_frames
+    from kukkiri.remaster import RemasterConfig, frame_schedule
+    from kukkiri.video_io import probe
     from kukkiri.weights import is_ltx, version_of
 
     try:
@@ -1031,10 +1031,9 @@ def _estimate(args) -> int:
     src = Path(args.input)
     info = probe(src)
     cfg = RemasterConfig(ltx=is_ltx(version), version=version)
-    fps, stride = stream_rate(info, cfg, src.name, src)
-    n = visible_frames(src, int(info.get("nb_frames") or 0)) or len(packet_times(src))
-    n = n or round(fps * float(info.get("video_duration") or 0))
-    frames = -(-n // stride)
+    timing, _, _ = frame_schedule(src, info, cfg)
+    n = timing["frames"] or round(timing["source_fps"] * float(info.get("video_duration") or 0))
+    frames = timing.get("selected", -(-n // timing["stride"]))
     print(json.dumps(estimate.estimate(f"kiyo-{version}", estimate.staged(info, cfg), estimate.gpu_name(), frames)))
     return 0
 
@@ -1083,8 +1082,7 @@ def main(argv: list[str] | None = None) -> None:
                    "less is slower")
     r.add_argument("--gpu-time", type=float, metavar="PERCENT", help="the share of the GPU's time kukkiri takes (10 "
                    "to 100, default 100): it rests in between so other programs stay smooth; slower")
-    r.add_argument("--keep-fps", action="store_true", help="kiyo-ltx: keep sources above 30 fps at their full frame "
-                   "rate (about twice as slow; by default they are restored at 30 fps)")
+    r.add_argument("--keep-fps", action="store_true", help="kiyo-ltx: preserve source timing, including variable frame rates")
     r.add_argument("--full-frame", action="store_true", help="kiyo-ltx: redraw the whole picture instead of finding the "
                    "mosaics, for mosaics that are not found otherwise. Slow, needs a high-VRAM GPU, and "
                    "also redraws faces and areas without a mosaic; leave it off for ordinary censored video")

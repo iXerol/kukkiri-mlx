@@ -46,10 +46,13 @@ def test_a_file_without_a_frame_count_goes_by_its_length(monkeypatch, capsys):
 
 
 def test_variable_rate_without_declared_count_uses_the_visible_pictures(monkeypatch, capsys):
-    info = {"fps": 60.0, "nb_frames": 0, "video_duration": 20.0, "duration": 20.0, "width": 1920, "height": 1080}
+    from kukkiri.video_io import _PacketTiming
+
+    info = {"fps": 60.0, "nb_frames": 0, "time_base": "1/60", "video_duration": 20.0, "duration": 20.0, "width": 1920, "height": 1080}
     pts = tuple(i / 60 for i in range(600)) + tuple(10 + i / 30 for i in range(300))
     monkeypatch.setattr("kukkiri.video_io.probe", lambda src: info)
-    monkeypatch.setattr("kukkiri.video_io.packet_times", lambda src: pts)
+    packets = _PacketTiming(pts, 0, len(pts), tuple(round(t * 60) for t in pts), 2)
+    monkeypatch.setattr("kukkiri.video_io._packet_timing", lambda src: packets)
     estimate.record("kiyo-ltx-v1.1", False, "none", 10.0, 0.5)
     assert cli._estimate(SimpleNamespace(input="a.mkv", model="kiyo-ltx-v1.1")) == 0
-    assert json.loads(capsys.readouterr().out) == {"seconds": 10.0 + 900 * 0.5, "measured": True}
+    assert json.loads(capsys.readouterr().out) == {"seconds": 10.0 + 600 * 0.5, "measured": True}
