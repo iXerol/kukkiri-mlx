@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from itertools import pairwise
 from pathlib import Path
 
 import torch
@@ -107,10 +108,16 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     if only_check:
         return None
     out = Path(out_dir) / "source_readable.mp4"
-    from kukkiri.video_io import ENCODE_MAX_SIDE, mp4_timing_args
+    from kukkiri.video_io import ENCODE_MAX_SIDE, mp4_timing_args, packet_times
 
     vcodec = ["-c:v", "copy"]
-    if video_ok and "mpegts" in formats:
+    pts = packet_times(video) if video_ok else ()
+    if any(a == b for a, b in pairwise(pts)):
+        # An MP4 stream copy also needs strictly increasing DTS. Advance
+        # overlapping decode times by one tick while retaining picture order.
+        dts = r"if(isnan(PREV_OUTDTS)\,DTS\,max(DTS\,PREV_OUTDTS+1))"
+        vcodec += ["-bsf:v", rf"setts=pts=max(PTS\,{dts}):dts={dts}:duration=max(DURATION\,1)"]
+    elif video_ok and "mpegts" in formats:
         # Keep the last sample inside the edit list without replacing B-frame
         # presentation times with decode times (the default for setts).
         vcodec += ["-bsf:v", r"setts=pts=PTS:dts=DTS:duration=max(DURATION\,1)"]
