@@ -48,17 +48,29 @@ def _restore(fails: int):
     return restore, calls
 
 
-def test_one_pass_out_of_memory_restores_in_passes(card, monkeypatch, tmp_path):
+def test_one_pass_out_of_memory_restores_in_passes(card, monkeypatch):
     monkeypatch.setattr(remaster, "_ONE_PASS", [True])
     monkeypatch.setattr(remaster, "_free_previous_models", lambda: None)
-    live = tmp_path / "live"
-    live.mkdir()
-    for name in ("index.m3u8", "init.mp4", "seg_00001.m4s", "my_video.mp4"):
-        (live / name).write_bytes(b"x")
     restore, calls = _restore(1)
-    assert remaster._passes_after_oom(restore, live) == "done"
+    assert remaster._passes_after_oom(restore) == "done"
     assert calls == [None, "1"] and os.environ["KUKKIRI_LTX_RESIDENT_BLOCKS"] == "0"
-    assert sorted(p.name for p in live.iterdir()) == ["my_video.mp4"]
+
+
+def test_oom_retry_respects_another_live_publisher(card, monkeypatch, tmp_path):
+    from kukkiri.split import output_lock
+
+    monkeypatch.setattr(remaster, "_ONE_PASS", [True])
+    monkeypatch.setattr(remaster, "_free_previous_models", lambda: None)
+    restore, calls = _restore(1)
+    monkeypatch.setattr(remaster, "_remaster_once", lambda *a, **kw: restore())
+    live = tmp_path / "live"
+    with output_lock(live / ".kukkiri-live"):
+        files = [live / name for name in ("index.m3u8", "init.mp4", "seg_00000.m4s")]
+        for path in files:
+            path.write_bytes(b"active")
+        assert remaster.remaster("in.mp4", "out.mp4", tmp_path, live_dir=live) == "done"
+        assert calls == [None, "1"]
+        assert all(path.read_bytes() == b"active" for path in files)
 
 
 @pytest.mark.parametrize("one_pass, forced", [(False, None), (True, "0")])
