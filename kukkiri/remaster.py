@@ -796,7 +796,7 @@ def _one_pass_out_of_memory(e: BaseException) -> bool:
     return oom and _ONE_PASS[0] and os.environ.get("KUKKIRI_LTX_STAGED") is None
 
 
-def _passes_after_oom(restore, live_dir=None):
+def _passes_after_oom(restore):
     try:
         return restore()
     except BaseException as e:
@@ -818,16 +818,12 @@ def _passes_after_oom(restore, live_dir=None):
     torch._dynamo.reset()
     gc.collect()
     torch.cuda.empty_cache()
-    if live_dir:
-        from kukkiri.mux import clear_live
-
-        clear_live(Path(live_dir))
     return restore()
 
 
 def remaster(src: str | Path, dst: str | Path, weights_dir: str | Path, **kwargs) -> RemasterResult:
     kwargs.setdefault("config", RemasterConfig())
-    return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
+    return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs))
 
 
 def _patch_refusal(src: Path, cfg: RemasterConfig, copy: bool, section: bool, ffmpeg: str = "ffmpeg") -> str | None:
