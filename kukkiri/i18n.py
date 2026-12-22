@@ -286,11 +286,12 @@ _STRINGS = {
         "在修復過程中播放正在修復的影片",
     ),
     "Open with…": ("연결 프로그램…", "打开方式…", "開啟方式…"),
+    "Choose a player": ("플레이어 선택", "选择播放器", "選擇播放器"),
     "Show in folder": ("폴더에서 보기", "在文件夹中显示", "在資料夾中顯示"),
-    "VLC keeps playing as the restore goes on. Other players may stop at the end of what's written so far and need reopening.": (
-        "VLC는 복원이 진행되는 동안 계속 재생됩니다. 다른 플레이어는 지금까지 기록된 부분의 끝에서 멈출 수 있어 다시 열어야 합니다.",
-        "VLC 会随修复进度持续播放。其他播放器可能会在已写入内容的末尾停止，需要重新打开。",
-        "VLC 會隨修復進度持續播放。其他播放器可能會在已寫入內容的結尾停止，需要重新開啟。",
+    "If playback stops at the current end of the video, click Watch again.": (
+        "지금까지 저장된 영상의 끝에서 재생이 멈추면 보기를 다시 누르세요.",
+        "如果播放在已写入内容的末尾停止，请再次点击观看。",
+        "如果播放在已寫入內容的結尾停止，請再次點選觀看。",
     ),
     "Done": ("완료", "完成", "完成"),
     "Skipped: {reason}": ("건너뜀: {reason}", "已跳过：{reason}", "已略過：{reason}"),

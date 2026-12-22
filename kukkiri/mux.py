@@ -40,10 +40,6 @@ def exact_frame_times(fps: float) -> tuple[str, list[str]]:
     return f"{r.numerator}/{r.denominator}", ["-bsf:v", setts]
 
 
-def fragment_idr_period(fps: float) -> int | None:
-    return max(1, round(FRAGMENT_S * fps)) if os.environ.get("KUKKIRI_WATCHABLE") == "1" else None
-
-
 def settings_text(meta: dict) -> str:
     parts = [str(meta.get("model") or "kukkiri")]
     if meta.get("detector"):

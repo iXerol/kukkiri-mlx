@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -213,11 +215,6 @@ class Job:
 
 
 QUEUE_KEPT = 200
-
-
-def _clock(seconds: float) -> str:
-    s = int(round(seconds))
-    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
 def _section_text(job: Job) -> str:
@@ -476,43 +473,6 @@ STAGED_LTX_GB = 15
 STAGED_LTX_BIG_GB = 20
 
 
-def find_player() -> list[str] | None:
-    import shutil
-
-    if sys.platform == "win32":
-        found = []
-        try:
-            import winreg
-
-            for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-                try:
-                    with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe") as k:
-                        found.append(winreg.QueryValue(k, None))
-                except OSError:
-                    pass
-        except ImportError:
-            pass
-        found += [str(Path(os.environ[v]) / "VideoLAN" / "VLC" / "vlc.exe")
-                  for v in ("ProgramFiles", "ProgramFiles(x86)") if os.environ.get(v)]
-        found.append(shutil.which("vlc"))
-        player = next((f for f in found if f and Path(f).is_file()), None)
-        return [player] if player else None
-    if sys.platform == "darwin":
-        return ["open", "-a", "VLC"] if Path("/Applications/VLC.app").exists() else None
-    player = shutil.which("vlc")
-    return [player] if player else None
-
-
-def open_with_command(path: Path, platform: str = sys.platform) -> list[str] | None:
-    if platform == "win32":
-        return None
-    if platform == "darwin":
-        return ["osascript", "-e", "on run argv", "-e",
-                'do shell script "open -a " & quoted form of POSIX path of (choose application as alias)'
-                ' & " " & quoted form of item 1 of argv', "-e", "end run", str(path)]
-    return ["xdg-open", str(path)]
-
-
 def show_in_folder_command(path: Path, platform: str = sys.platform) -> list[str] | None:
     if platform == "win32":
         return None
@@ -546,12 +506,46 @@ def _show_in_folder(path: Path) -> None:
         shell32.ILFree(item)
 
 
+def _mac_mp4_handler() -> str | None:
+    from ctypes import CDLL, c_char_p, c_long, c_ubyte, c_uint32, c_void_p, create_string_buffer
+
+    cf = CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ls = CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+    cf.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, c_uint32]
+    cf.CFStringCreateWithCString.restype = c_void_p
+    cf.CFStringGetCString.argtypes = [c_void_p, c_char_p, c_long, c_uint32]
+    cf.CFStringGetCString.restype = c_ubyte
+    cf.CFRelease.argtypes, cf.CFRelease.restype = [c_void_p], None
+    ls.LSCopyDefaultRoleHandlerForContentType.argtypes = [c_void_p, c_uint32]
+    ls.LSCopyDefaultRoleHandlerForContentType.restype = c_void_p
+    utf8 = 0x08000100
+    content_type = cf.CFStringCreateWithCString(None, b"public.mpeg-4", utf8)
+    if not content_type:
+        return None
+    try:
+        handler = ls.LSCopyDefaultRoleHandlerForContentType(content_type, 2)  # kLSRolesViewer
+        if handler:
+            try:
+                bundle = create_string_buffer(1024)
+                if cf.CFStringGetCString(handler, bundle, len(bundle), utf8):
+                    return bundle.value.decode("utf-8")
+            finally:
+                cf.CFRelease(handler)
+    finally:
+        cf.CFRelease(content_type)
+    return None
+
+
 def _open_with(path: Path, window: int = 0) -> None:
     import subprocess
 
-    cmd = open_with_command(path)
-    if cmd is not None:
-        subprocess.Popen(cmd)
+    if sys.platform != "win32":
+        mac = sys.platform == "darwin"
+        player, _ = QFileDialog.getOpenFileName(None, tr("Choose a player"),
+                                                "/Applications" if mac else "/usr/bin",
+                                                "Applications (*.app)" if mac else "")
+        if player:
+            subprocess.Popen(["open", "-a", player, str(path)] if mac else [player, str(path)])
         return
     import ctypes
     import threading
@@ -900,14 +894,12 @@ class MainWindow(QMainWindow):
         self.watch_btn.clicked.connect(lambda: self._watch(self.current))
         self.watch_btn.setEnabled(False)
         menu = QMenu(self.watch_btn)
-        for key, how in (("Open with…", "open"), ("Show in folder", "folder")):
-            act = menu.addAction(tr(key))
-            act.triggered.connect(lambda _on, h=how: self._watch(self.current, h))
-            self._t(act.setText, key)
-        open_with = menu.actions()[0]
-        open_with.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation))
-        self._t(open_with.setToolTip, "VLC keeps playing as the restore goes on. Other players may stop at the end of what's written so far and need reopening.")
-        menu.setToolTipsVisible(True)
+        open_with = menu.addAction(tr("Open with…"))
+        open_with.triggered.connect(lambda: self._watch(self.current, "open"))
+        self._t(open_with.setText, "Open with…")
+        show_in_folder = menu.addAction(tr("Show in folder"))
+        show_in_folder.triggered.connect(lambda: self._watch(self.current, "folder"))
+        self._t(show_in_folder.setText, "Show in folder")
         self.watch_btn.setMenu(menu)
         buttons = QHBoxLayout()
         for b in (self.add_btn, self.folder_btn, self.remove_btn, self.up_btn, self.down_btn, self.advanced_btn):
@@ -915,9 +907,8 @@ class MainWindow(QMainWindow):
         buttons.addStretch(1)
         for b in (self.previews, self.when_done, self.watch_btn, self.run_btn, self.pause_btn, self.cancel_btn):
             buttons.addWidget(b)
-        self._watch_index = None
         self._watch_id = None
-        self._watched: set = set()
+        self._watch_link_dir = None
         self._leftovers: list[tuple[Path, Path, os.stat_result]] = []
         self._watch_timer = QTimer(self)
         self._watch_timer.timeout.connect(self._update_watch)
@@ -1959,11 +1950,8 @@ class MainWindow(QMainWindow):
         self._partial = ""
         self._skip_reason = ""
         self._done = False
-        self._part_kept = False
         self.proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONWARNINGS", "ignore")
-        env.insert("KUKKIRI_WATCHABLE", "1")
         env.insert("KUKKIRI_KEEP_PART", "1")
         self._watch_id = uuid.uuid4().hex
         env.insert("KUKKIRI_WATCH_ID", self._watch_id)
@@ -1973,7 +1961,14 @@ class MainWindow(QMainWindow):
         self.proc.finished.connect(self._finished)
         self._log_stage, self._log_held = None, None
         self._log_full(f"--- {job.src.name} -> {job.output}")
-        self._log_full("$ kukkiri " + " ".join(args[2:] if args[:2] == ["-m", "kukkiri"] else args))
+        command_args = [self._scrub(arg) for arg in (args[2:] if args[:2] == ["-m", "kukkiri"] else args)]
+        if sys.platform == "win32":
+            from subprocess import list2cmdline
+
+            command = list2cmdline(command_args)
+        else:
+            command = shlex.join(command_args)
+        self._log_full("$ kukkiri " + command)
         self.log.appendPlainText(f"--- {job.src.name} -> {job.output}")
         self._set(self.current, "Starting", 0, "", "", elapsed="")
         self._began, self._paused_at = time.monotonic(), None
@@ -2009,8 +2004,6 @@ class MainWindow(QMainWindow):
                          "ltx": "Restoring with LTX", "cut": "Cutting section"}.get(stage, stage)
                 self._set(self.current, label, pct, eta or "", f"{fps} fps" if fps else "")
                 continue
-            if f"the restored video is kept as {partial_path(self.jobs[self.current].output)}" in line:
-                self._part_kept = True
             if line.startswith("done:"):
                 self._done = True
             elif line.startswith("skipped:"):
@@ -2043,9 +2036,10 @@ class MainWindow(QMainWindow):
             clean_abandoned_mux(output)
             if self.cancelled and output.is_file():
                 self._done = True
-        if code == BUSY_EXIT:
-            self._watch_index = None
-        else:
+        if self._watch_link_dir is not None:
+            self._watch_link_dir.cleanup()
+            self._watch_link_dir = None
+        if code != BUSY_EXIT:
             self._end_watch(row, done=self._done or (code == 0 and not self.cancelled))
         if self.cancelled and not self._done:
             self._set(row, "Stopped", 0, "", "", elapsed=duration)
@@ -2123,24 +2117,16 @@ class MainWindow(QMainWindow):
             return False
 
     def _watchable(self, row: int | None) -> Path | None:
-        from kukkiri.watch import FragmentIndex, playlist_path
+        from kukkiri.watch import playable
 
         if row is None or row != self.current or self.proc is None or not self.jobs[row].output:
             return None
         part = partial_path(self.jobs[row].output)
-        if not self._owns_watch(part):
-            return None
-        if self._watch_index is None or self._watch_index.part != part:
-            self._watch_index = FragmentIndex(part)
-        if not part.exists():
-            return None
-        playlist = playlist_path(part)
-        try:
-            return playlist if self._watch_index.write(playlist) else None
-        except OSError:
-            return None
+        return part if self._owns_watch(part) and playable(part) else None
 
     def _update_watch(self) -> None:
+        if self._leftovers:
+            self._clean_leftovers()
         self.watch_btn.setEnabled(self._watchable(self.current) is not None)
         tip = tr("Play the video being restored while it is restored")
         gpu = self._gpu()
@@ -2150,46 +2136,35 @@ class MainWindow(QMainWindow):
             gbs = [min(gb, float(limit)) for gb in gbs]
         if is_ltx(version_of(self.model.currentData())) and gbs and min(gbs) < STAGED_LTX_BIG_GB:
             tip += "\n" + tr("With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.")
+        tip += "\n" + tr("If playback stops at the current end of the video, click Watch again.")
         if self.watch_btn.toolTip() != tip:
             self.watch_btn.setToolTip(tip)
 
     def _end_watch(self, row: int, done: bool) -> None:
-        from kukkiri.watch import playlist_path
-
-        job, index, self._watch_index = self.jobs[row], self._watch_index, None
+        job = self.jobs[row]
         self._clean_leftovers()
         if not job.output:
             return
         part = partial_path(job.output)
-        playlist = playlist_path(part)
-        files = [playlist, playlist.with_name(playlist.name + ".tmp")]
         try:
             with output_lock(job.output):
                 if not self._owns_watch(part):
                     return
                 watch_owner(part).unlink()
+                if not part.exists():
+                    return
                 if done:
-                    files.append(part)
-                elif part.exists() and part.stat().st_size:
+                    self._leftovers.append((job.output, part, part.stat()))
+                elif part.stat().st_size:
                     # The worker may have been killed before it archived the video.
                     kept = keep_partial(part)
                     self._log_full(f"Partial video saved to {kept}")
-                watching = done and id(job) in self._watched and index is not None and index.part == part and part.exists()
-                if watching:
-                    try:
-                        index.write(playlist, finished=True)
-                    except OSError:
-                        pass
-                for path in files:
-                    if path.exists():
-                        self._leftovers.append((job.output, path, path.stat()))
         except JobBusy:
             return
         except OSError as error:
             self._log_full(f"Could not clean up {part}: {error}")
             return
-        if not watching:
-            self._clean_leftovers()
+        self._clean_leftovers()
 
     def _clean_leftovers(self) -> None:
         keep = []
@@ -2207,23 +2182,37 @@ class MainWindow(QMainWindow):
         self._leftovers = keep
 
     def _watch(self, row: int | None, how: str = "") -> None:
-        playlist = self._watchable(row)
-        if playlist is None:
+        part = self._watchable(row)
+        if part is None:
             return
-        part = partial_path(self.jobs[row].output)
         if how == "folder":
             try:
                 _show_in_folder(part)
             except OSError as e:
                 self.log.appendPlainText(str(e))
             return
-        self._watched.add(id(self.jobs[row]))
-        player = find_player()
-        if how == "" and player is not None:
-            QProcess.startDetached(player[0], player[1:] + [str(playlist)])
-            return
+        path = part
         try:
-            _open_with(part, int(self.winId()))
+            if self._watch_link_dir is None:
+                self._watch_link_dir = tempfile.TemporaryDirectory(prefix="kukkiri-watch-", ignore_cleanup_errors=True)
+            # Keep the playback name separate from the reserved final output.
+            link = Path(self._watch_link_dir.name) / part.with_suffix("").with_suffix(".mp4").name
+            if not link.is_symlink():
+                link.symlink_to(part.absolute())
+            path = link
+        except OSError as e:
+            self._log_full(f"Could not create a playback link: {e}")
+        try:
+            if how == "" and path != part and QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                return
+            if how == "" and MAC:
+                try:
+                    handler = _mac_mp4_handler()
+                    if handler and QProcess.startDetached("open", ["-b", handler, str(path)])[0]:
+                        return
+                except OSError as e:
+                    self._log_full(f"Could not look up the default MP4 player: {e}")
+            _open_with(path, int(self.winId()))
         except OSError as e:
             self.log.appendPlainText(str(e))
 
