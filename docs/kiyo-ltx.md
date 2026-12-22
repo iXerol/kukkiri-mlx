@@ -55,6 +55,8 @@ On an Apple Silicon Mac, the restore CLI uses PyTorch MPS for detection and
 kiyo-v4, and MLX for the LTX pass. Install the MLX extra and the pinned MLX
 core from the LTX-2.5 branch in an activated virtual environment. The source
 path avoids an upstream packaging issue with the monorepo README.
+MLX 0.33.0 requires Python 3.11 or newer; its prebuilt macOS packages require
+macOS 15 or newer. See the main README for the packaged app's macOS requirement.
 
 ```sh
 python -m pip install -e '.[mlx]'
