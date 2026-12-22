@@ -209,17 +209,21 @@ class _PacketMuxer:
 
     def _run(self, src: Path, output: Path | io.IOBase, fps: float, duration_s: float, codec: str,
              timeline: FrameTimeline | None = None) -> None:
+        files: list = []
         try:
             import av
 
             r = Fraction(fps).limit_denominator(1001)
             tb = Fraction(1, timeline.clock) if timeline else 1 / r
             vin = av.open(self._read, format=codec, options={"framerate": f"{r.numerator}/{r.denominator}"})
+            files.append(vin)
             options = {"movflags": "delay_moov+default_base_moof+frag_keyframe", "frag_duration": str(FRAGMENT_S * 1000000)}
             if timeline:
                 options["video_track_timescale"] = str(timeline.clock)
             out = av.open(str(output) if isinstance(output, Path) else output, "w", format="mp4", options=options)
+            files.append(out)
             ain = av.open(str(src))
+            files.append(ain)
 
             def streams(o) -> tuple:
                 vs = o.add_stream_from_template(vin.streams.video[0])
@@ -322,6 +326,11 @@ class _PacketMuxer:
             ain.close()
         except BaseException as e:
             self.error = e
+            for f in files:
+                try:
+                    f.close()
+                except Exception:
+                    pass
         finally:
             self._read.close()
 
@@ -473,6 +482,18 @@ def clean_abandoned_mux(dst: Path) -> None:
                 pass
         except (OSError, JobBusy) as error:
             logger.warning("Could not clean up the interrupted mux for %s: %s", dst, error)
+
+
+def _has_video(path: Path) -> bool | None:
+    from kukkiri.errors import NoVideoTrack
+    from kukkiri.video_io import probe
+
+    try:
+        return bool(probe(path))
+    except NoVideoTrack:
+        return False
+    except Exception:
+        return None
 
 
 class LiveMuxer:
@@ -655,9 +676,12 @@ class LiveMuxer:
         if r is None or (r.returncode != 0 and subtitles[1]):
             logger.warning(f"could not keep the subtitles; the video is written without them: {why}")
             r = mux(([], []))
-        if r.returncode != 0:
+        failed = f"ffmpeg mux failed ({r.returncode})" if r.returncode != 0 else None
+        if failed is None and _has_video(staged) is False and _has_video(self.video_only):
+            failed = f"{self.dst.name} has no video track"
+        if failed:
             kept = self._save_partial()
-            raise RuntimeError(f"ffmpeg mux failed ({r.returncode}); the restored video is kept as {kept}: "
+            raise RuntimeError(f"{failed}; the restored video is kept as {kept}: "
                                f"{r.stderr.decode(errors='replace')[-2000:]}")
 
     def _length(self) -> float:

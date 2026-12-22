@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap
 from kukkiri.cli import LTX_MIN_SIZE_PCT, LTX_MIN_VRAM_GB, VIDEO_EXTS, _seconds, collect_videos
 from kukkiri.constants import DISCORD_INVITES, FORK_ISSUES_URL, FORK_REPO_URL, HF_REPO, PUBLIC_REPO
@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
@@ -169,11 +170,11 @@ QToolButton#whenDone {{ background: {card}; border: 1px solid {rule}; border-rad
 QToolButton#whenDone:hover {{ border-color: {muted}; }}
 QToolButton#whenDone[armed="true"] {{ border-color: {accent}; color: {accent}; font-weight: 600; }}
 QToolButton#whenDone::menu-indicator {{ image: none; width: 0; }}
-QToolButton#watch {{ background: {card}; border: 1px solid {rule}; border-radius: 8px; padding: 6px 16px; padding-right: 30px; font-weight: 600; }}
-QToolButton#watch:hover {{ border-color: {muted}; }}
-QToolButton#watch:pressed {{ background: {code}; }}
-QToolButton#watch:disabled {{ color: {muted}; }}
-QToolButton#watch::menu-button {{ border: none; border-left: 1px solid {rule}; width: 18px; }}
+QToolButton#watch, QToolButton#remove {{ background: {card}; border: 1px solid {rule}; border-radius: 8px; padding: 6px 16px; padding-right: 30px; font-weight: 600; }}
+QToolButton#watch:hover, QToolButton#remove:hover {{ border-color: {muted}; }}
+QToolButton#watch:pressed, QToolButton#remove:pressed {{ background: {code}; }}
+QToolButton#watch:disabled, QToolButton#remove:disabled {{ color: {muted}; }}
+QToolButton#watch::menu-button, QToolButton#remove::menu-button {{ border: none; border-left: 1px solid {rule}; width: 18px; }}
 QCheckBox {{ spacing: 6px; }}
 QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {muted}; border-radius: 3px; background: {card}; }}
 QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
@@ -209,6 +210,14 @@ class Job:
     status: str = "Waiting"
     status_args: dict | None = None
     output: Path | None = None
+
+
+QUEUE_KEPT = 200
+
+
+def _clock(seconds: float) -> str:
+    s = int(round(seconds))
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
 def _section_text(job: Job) -> str:
@@ -579,6 +588,31 @@ LTX_STRENGTH_HELP = ("1.0 suits most videos. If restored areas show shapes or de
                      "there, set it to 0.7. Any value other than 1.0 downloads a 1.3 GB file once.")
 
 
+class SettingsArea(QScrollArea):
+
+    def __init__(self, form: QFormLayout, parent: QWidget) -> None:
+        super().__init__(parent)
+        fields = QWidget()
+        form.setContentsMargins(0, 0, 6, 0)
+        fields.setLayout(form)
+        self.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWidget(fields)
+        self.setMinimumHeight(120)
+        for field in fields.findChildren(QComboBox) + fields.findChildren(QDoubleSpinBox):
+            field.installEventFilter(self)
+
+    def sizeHint(self):
+        return self.widget().sizeHint()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel and isinstance(obj, (QComboBox, QDoubleSpinBox)):
+            self.wheelEvent(event)
+            return True
+        return super().eventFilter(obj, event)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -796,7 +830,6 @@ class MainWindow(QMainWindow):
                 row.addStretch()
                 label = named
             form.addRow(label, field)
-            form.setRowVisible(form.rowCount() - 1, False)
 
         self.table = QTableWidget(0, len(COLS))
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -810,8 +843,15 @@ class MainWindow(QMainWindow):
         self.add_btn.clicked.connect(self._pick_files)
         self.folder_btn = QPushButton()
         self.folder_btn.clicked.connect(self._pick_folder)
-        self.remove_btn = QPushButton()
+        self.remove_btn = QToolButton()
+        self.remove_btn.setObjectName("remove")
+        self.remove_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.remove_btn.clicked.connect(self._remove_selected)
+        remove_menu = QMenu(self.remove_btn)
+        remove_finished = remove_menu.addAction("")
+        self._t(remove_finished.setText, "Remove finished videos")
+        remove_finished.triggered.connect(self._remove_finished)
+        self.remove_btn.setMenu(remove_menu)
         self.up_btn, self.down_btn = QToolButton(), QToolButton()
         self.up_btn.setText("▲")
         self.down_btn.setText("▼")
@@ -820,7 +860,9 @@ class MainWindow(QMainWindow):
         self.advanced_btn = QPushButton()
         self.advanced_btn.setFlat(True)
         self.advanced_btn.setCheckable(True)
-        self.advanced_btn.toggled.connect(lambda on: [form.setRowVisible(row, on) for row in range(form.rowCount())])
+        settings_area = SettingsArea(form, self)
+        settings_area.hide()
+        self.advanced_btn.toggled.connect(settings_area.setVisible)
         self.advanced_btn.setChecked(bool(self.outdir.text()))
         self.previews = QCheckBox()
         self.previews.setChecked(self.settings.value("previews", "false") == "true")
@@ -915,7 +957,7 @@ class MainWindow(QMainWindow):
 
         root = QVBoxLayout()
         root.addLayout(top)
-        root.addLayout(form)
+        root.addWidget(settings_area)
         root.addWidget(self.table, 1)
         root.addLayout(buttons)
         root.addLayout(log_row)
@@ -1639,11 +1681,11 @@ class MainWindow(QMainWindow):
         return row
 
 
-    def add_files(self, paths: list[str]) -> None:
-        for path in collect_videos(paths):
+    def add_files(self, paths: list[str], check: bool = True) -> None:
+        for path in collect_videos(paths) if check else [Path(p) for p in paths]:
             if path.suffix.lower() not in VIDEO_EXTS:
                 continue
-            job = Job(path, "", "")
+            job = Job(path.absolute(), "", "")
             self.jobs.append(job)
             r = self.table.rowCount()
             self.table.insertRow(r)
@@ -1655,11 +1697,65 @@ class MainWindow(QMainWindow):
             bar.setTextVisible(False)
             bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setCellWidget(r, _PROGRESS, bar)
+        self._save_queue()
+
+    def _save_queue(self) -> None:
+        if getattr(self, "_loading", False):
+            return
+        drop = {id(j) for j in [j for j in self.jobs if j.status == "Done"][: max(0, len(self.jobs) - QUEUE_KEPT)]}
+        rows = []
+        for row, j in enumerate(self.jobs):
+            if id(j) in drop or j.status.startswith("Skipped"):
+                continue
+            status = j.status if j.status in ("Waiting", "Done", "Stopped") or j.status.startswith("Failed") else "Stopped"
+            rows.append({"src": str(j.src), "start": j.start, "duration": j.duration, "status": status,
+                         "args": j.status_args, "output": str(j.output) if j.output else "",
+                         "eta": self.table.item(row, _ETA).text() if status == "Done" else ""})
+        self.settings.setValue("queue", json.dumps(rows))
+
+    def load_queue(self) -> None:
+        try:
+            rows = json.loads(self.settings.value("queue", "") or "[]")
+        except ValueError:
+            return
+        self._loading = True
+        try:
+            self._put_back(rows)
+        finally:
+            self._loading = False
+        left = next((r for r, j in enumerate(self.jobs) if j.status != "Done"), None)
+        QTimer.singleShot(0, lambda: self.table.scrollToBottom() if left is None else self.table.scrollToItem(
+            self.table.item(left, 0), QAbstractItemView.ScrollHint.PositionAtTop))
+
+    def _put_back(self, rows: list[dict]) -> None:
+        for item in rows:
+            src, out, status = Path(item.get("src", "")), item.get("output", ""), item.get("status", "Waiting")
+            if not (src.is_file() or (status == "Done" and out and Path(out).is_file())):
+                continue
+            n = len(self.jobs)
+            self.add_files([str(src)], check=False)
+            if len(self.jobs) == n:
+                continue
+            self.jobs[n].output = Path(out) if out else None
+            if item.get("start") or item.get("duration"):
+                self.set_section(n, item.get("start", ""), item.get("duration", ""))
+            if status != "Waiting":
+                self._set(n, status, 100 if status == "Done" else None, item.get("eta") or None, **(item.get("args") or {}))
+
+    def _remove_finished(self) -> None:
+        for r in reversed(range(len(self.jobs))):
+            if self.jobs[r].status == "Done" and r != self.current:
+                self.table.removeRow(r)
+                del self.jobs[r]
+                if self.current is not None and r < self.current:
+                    self.current -= 1
+        self._save_queue()
 
     def set_section(self, row: int, start: str, duration: str) -> None:
         job = self.jobs[row]
         job.start, job.duration = start.strip(), duration.strip()
         self.table.item(row, _SECTION).setText(_section_text(job))
+        self._save_queue()
 
     def _edit_section(self, job: Job) -> None:
         if job.status != "Waiting":
@@ -1732,6 +1828,7 @@ class MainWindow(QMainWindow):
         self._trim_button(b, self.jobs[b])
         if self.current in (a, b):
             self.current = b if self.current == a else a
+        self._save_queue()
 
     def _remove_selected(self) -> None:
         import shutil
@@ -1756,14 +1853,23 @@ class MainWindow(QMainWindow):
             del self.jobs[r]
             if self.current is not None and r < self.current:
                 self.current -= 1
+        self._save_queue()
 
     def _set(self, row: int, status: str | None = None, pct: float | None = None, eta: str | None = None,
              speed: str | None = None, elapsed: str | None = None, **status_args) -> None:
+        changed = False
         if status is not None:
             job = self.jobs[row]
+            changed = (status, status_args or None) != (job.status, job.status_args)
             job.status, job.status_args = status, status_args or None
             self.table.item(row, _STATUS).setText(tr(status, **status_args))
             self.table.cellWidget(row, _TRIM).setEnabled(status == "Waiting")
+            dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+            done = QColor(THEMES["dark" if dark else "light"]["muted"]) if status == "Done" else None
+            for c in range(len(COLS)):
+                item = self.table.item(row, c)
+                if item is not None:
+                    item.setForeground(done) if done else item.setData(Qt.ItemDataRole.ForegroundRole, None)
         if pct is not None:
             bar = self.table.cellWidget(row, _PROGRESS)
             bar.setValue(int(pct * 10))
@@ -1775,6 +1881,8 @@ class MainWindow(QMainWindow):
             self.table.item(row, _SPEED).setText(speed)
         if elapsed is not None:
             self.table.item(row, _ELAPSED).setText(elapsed)
+        if changed:
+            self._save_queue()
 
 
     def _start_queue(self) -> None:
@@ -1851,6 +1959,7 @@ class MainWindow(QMainWindow):
         self._partial = ""
         self._skip_reason = ""
         self._done = False
+        self._part_kept = False
         self.proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONWARNINGS", "ignore")
@@ -1900,6 +2009,8 @@ class MainWindow(QMainWindow):
                          "ltx": "Restoring with LTX", "cut": "Cutting section"}.get(stage, stage)
                 self._set(self.current, label, pct, eta or "", f"{fps} fps" if fps else "")
                 continue
+            if f"the restored video is kept as {partial_path(self.jobs[self.current].output)}" in line:
+                self._part_kept = True
             if line.startswith("done:"):
                 self._done = True
             elif line.startswith("skipped:"):
@@ -2124,6 +2235,7 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             self._cancel()
+        self._save_queue()
         self._clean_leftovers()
         e.accept()
 
@@ -2142,6 +2254,7 @@ def main() -> None:
     app.setApplicationName("kukkiri")
     app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.png"))))
     win = MainWindow()
+    win.load_queue()
     win.add_files(sys.argv[1:])
     win.show()
     sys.exit(app.exec())
