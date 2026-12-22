@@ -1000,7 +1000,7 @@ def _restore_once(
     expected_timing=None,
 ) -> RemasterResult:
     _reset_auto_env()
-    from kukkiri.mux import FRAGMENT_S, LiveMuxer, fragment_idr_period, output_comment
+    from kukkiri.mux import FRAGMENT_S, LiveMuxer, output_comment
     from kukkiri.geometry import CLIP
     from kukkiri.streaming import (
         CANVAS_SIZE,
@@ -1150,9 +1150,7 @@ def _restore_once(
     )
     if not part:
         cleanup.callback(mux.kill)
-    idr_period = mux.idr_period(fps) if live_dir else fragment_idr_period(fps)
-    if part and not idr_period:
-        idr_period = LiveMuxer.idr_period(fps)
+    idr_period = LiveMuxer.idr_period(fps) if live_dir or part else None
     writer = None
     if device.nv_video():
         try:

@@ -169,16 +169,21 @@ def test_a_failed_final_pass_keeps_the_restore(tmp_path):
     assert out == ["video", "audio"]
 
 
-def test_a_final_pass_that_loses_the_video_keeps_the_restore(tmp_path):
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_final_pass_that_loses_the_video_keeps_the_restore(tmp_path, existing):
     src = _source(tmp_path / "src.mp4", 3, ["-c:a", "aac"])
     fake = tmp_path / "ffmpeg.sh"
     fake.write_text(f'#!/bin/sh\nfor out; do :; done\nexec ffmpeg -v error -y -i "{src}" -vn -c copy "$out"\n')
     fake.chmod(0o755)
-    m = LiveMuxer(src, tmp_path / "o.mp4", 25.0, 3.0, ffmpeg=str(fake))
+    dst = tmp_path / "o.mp4"
+    if existing:
+        dst.write_bytes(b"existing output")
+    m = LiveMuxer(src, dst, 25.0, 3.0, ffmpeg=str(fake))
     m.stdin.write(_raw(src, tmp_path / "v.h264"))
     with pytest.raises(RuntimeError, match="no video track.*unfinished"):
         m.close()
-    assert (tmp_path / "o.unfinished.mp4").exists() and not (tmp_path / "o.mp4").exists()
+    assert (tmp_path / "o.unfinished.mp4").exists()
+    assert dst.read_bytes() == b"existing output" if existing else not dst.exists()
 
 
 def test_an_hevc_restore_plays_while_written_and_is_tagged_for_apple(tmp_path):
@@ -351,37 +356,25 @@ def test_mac_mux_worker_can_report_large_errors_before_reading_input(tmp_path, m
 
 
 @pytest.mark.parametrize("fps", ["25", "30000/1001"])
-def test_each_fragment_of_a_restore_in_the_app_starts_on_a_keyframe(tmp_path, fps, monkeypatch):
+def test_direct_playback_with_default_keyframe_interval(tmp_path, fps):
     from fractions import Fraction
 
-    from kukkiri.mux import fragment_idr_period, partial_path
-    from kukkiri.watch import FragmentIndex
+    from kukkiri.mux import partial_path
+    from kukkiri.watch import playable
 
     rate = float(Fraction(fps))
-    monkeypatch.delenv("KUKKIRI_WATCHABLE", raising=False)
-    assert fragment_idr_period(rate) is None
-    monkeypatch.setenv("KUKKIRI_WATCHABLE", "1")
     src, raw = tmp_path / "src.mp4", tmp_path / "v.h264"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", f"testsrc2=size=320x240:rate={fps}:duration=12",
                     "-f", "lavfi", "-i", "sine=duration=12", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)], check=True)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(src), "-an", "-c:v", "libx264", "-bf", "0", "-g",
-                    str(fragment_idr_period(rate)), "-sc_threshold", "0", "-f", "h264", str(raw)], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(src), "-an", "-c:v", "libx264", "-bf", "0", "-f", "h264", str(raw)], check=True)
     m = LiveMuxer(src, tmp_path / "o.mp4", rate, 12.0)
     part = tmp_path / "part.mp4"
     m.stdin.write(raw.read_bytes())
     m.growing.close()
     shutil.copy(partial_path(tmp_path / "o.mp4"), part)
     m.close()
-    index = FragmentIndex(part)
-    index.update()
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pos,flags", "-of",
-                          "csv=p=0", str(part)], capture_output=True, text=True, check=True).stdout
-    packets = sorted((int(pos), "K" in flags) for pos, flags in (line.split(",")[:2] for line in out.split()))
-    starts = [off for off, _len, _t, complete in index.frags if complete]
-    assert len(starts) >= 5
-    for off, end in zip(starts, starts[1:] + [part.stat().st_size]):
-        first = next(key for pos, key in packets if off <= pos < end)
-        assert first, f"the fragment at {off} starts between keyframes"
+    assert playable(part)
+    subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(part), "-f", "null", "-"], check=True)
 
 
 @pytest.mark.parametrize("ext", ["mp4", "mkv"])

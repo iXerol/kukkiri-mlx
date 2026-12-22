@@ -7,14 +7,10 @@ QtCore = pytest.importorskip("PySide6.QtCore")
 
 from kukkiri import gui
 from kukkiri.mux import partial_path
-from kukkiri.watch import playlist_path
 
 
 def test_open_with_and_show_in_folder_commands(tmp_path):
     part = tmp_path / "a b.mp4.part"
-    assert gui.open_with_command(part, "win32") is None
-    assert gui.open_with_command(part, "linux") == ["xdg-open", str(part)]
-    assert gui.open_with_command(part, "darwin")[-1] == str(part)
     assert gui.show_in_folder_command(part, "win32") is None
     assert gui.show_in_folder_command(part, "darwin") == ["open", "-R", str(part)]
     assert gui.show_in_folder_command(part, "linux") == ["xdg-open", str(tmp_path)]
@@ -36,7 +32,7 @@ def test_the_windows_open_with_dialog_does_not_hold_the_app_up(tmp_path, monkeyp
     shell32 = types.SimpleNamespace(SHOpenWithDialog=dialog)
     ole32 = types.SimpleNamespace(CoInitializeEx=lambda *_a: calls.append("com"), CoUninitialize=lambda: calls.append("done"))
     monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(shell32=shell32, ole32=ole32), raising=False)
-    monkeypatch.setattr(gui, "open_with_command", lambda _path: None)
+    monkeypatch.setattr(gui.sys, "platform", "win32")
     part = tmp_path / "a b.mp4.part"
     gui._open_with(part, 7)
     assert shown.wait(5) and calls == ["com", (7, str(part), 0x24)]
@@ -60,44 +56,77 @@ def window(tmp_path, monkeypatch):
     w.part = partial_path(w.jobs[0].output)
     w._watch_id = "initial"
     gui.watch_owner(w.part).write_text(w._watch_id)
-    monkeypatch.setattr(w, "_watchable", lambda row: playlist_path(w.part) if row == 0 else None)
+    monkeypatch.setattr(w, "_watchable", lambda row: w.part if row == 0 else None)
     w.opened = []
     monkeypatch.setattr(gui, "_open_with", lambda path, _window=0: w.opened.append(("open", path)))
-    monkeypatch.setattr(gui.QProcess, "startDetached", lambda exe, args: w.opened.append((exe, *args)))
+    monkeypatch.setattr(gui.QDesktopServices, "openUrl", lambda url: False)
     yield w
     w.jobs = []
     w.close()
     del app
 
 
-def test_watch_plays_the_live_playlist_in_vlc(window, monkeypatch):
-    monkeypatch.setattr(gui, "find_player", lambda: ["vlc"])
+def test_watch_uses_default_mp4_player_with_a_link_to_the_growing_file(window, monkeypatch):
+    from pathlib import Path
+
+    launched = []
+    monkeypatch.setattr(gui.QDesktopServices, "openUrl", lambda url: launched.append(Path(url.toLocalFile())) or True)
+    window.part.write_bytes(b"video")
     window._watch(0)
-    assert window.opened == [("vlc", str(playlist_path(window.part)))]
-    assert id(window.jobs[0]) in window._watched
+    link, = launched
+    assert link.suffix == ".mp4" and link.is_symlink()
+    assert link.resolve() == window.part and link.read_bytes() == b"video"
+    assert not window.jobs[0].output.exists()
+    assert not window.opened
 
 
-def test_without_vlc_watch_asks_which_player_opens_the_growing_file(window, monkeypatch):
-    monkeypatch.setattr(gui, "find_player", lambda: None)
+def test_watch_falls_back_to_player_picker_when_symlinks_fail(window, monkeypatch):
+    from pathlib import Path
+
+    def denied(*_args):
+        raise PermissionError("cannot create symlinks")
+
+    monkeypatch.setattr(Path, "symlink_to", denied)
+    monkeypatch.setattr(gui, "_mac_mp4_handler", lambda: None)
     window._watch(0)
     assert window.opened == [("open", window.part)]
-    assert id(window.jobs[0]) in window._watched
 
 
-def test_the_menu_opens_with_another_player_or_shows_the_file(window, monkeypatch):
-    monkeypatch.setattr(gui, "find_player", lambda: ["vlc"])
+def test_mac_watch_uses_registered_player_when_the_default_launch_fails(window, monkeypatch):
+    launched = []
+    monkeypatch.setattr(gui, "MAC", True)
+    monkeypatch.setattr(gui, "_mac_mp4_handler", lambda: "example.player")
+
+    def launch(program, args):
+        launched.append((program, args))
+        return True, 42
+
+    monkeypatch.setattr(gui.QProcess, "startDetached", launch)
+    window._watch(0)
+    (program, args), = launched
+    assert program == "open" and args[:2] == ["-b", "example.player"]
+    assert args[2].endswith(".mp4")
+    assert not window.opened
+
+
+def test_linux_watch_passes_the_file_to_the_selected_player(tmp_path, monkeypatch):
+    import subprocess
+
+    part = tmp_path / "a b.mp4.part"
+    launched = []
+    monkeypatch.setattr(gui.sys, "platform", "linux")
+    monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *_: ("/usr/bin/mpv", ""))
+    monkeypatch.setattr(subprocess, "Popen", launched.append)
+    gui._open_with(part)
+    assert launched == [["/usr/bin/mpv", str(part)]]
+
+
+def test_the_menu_shows_the_file_in_its_folder(window, monkeypatch):
     monkeypatch.setattr(gui, "_show_in_folder", lambda path: window.opened.append(("folder", path)))
-    open_with, folder = window.watch_btn.menu().actions()
     window.current = 0
-    folder.trigger()
-    assert id(window.jobs[0]) not in window._watched
-    window.opened.clear()
-    open_with.trigger()
-    folder.trigger()
-    assert window.opened == [("open", window.part), ("folder", window.part)]
-    assert window.watch_btn.menu().toolTipsVisible() and "VLC" in open_with.toolTip()
-    window._watch(None, "open")
-    assert len(window.opened) == 2
+    window.watch_btn.menu().actions()[1].trigger()
+    window._watch(None)
+    assert window.opened == [("folder", window.part)]
 
 
 @pytest.mark.parametrize("published", [False, True])
@@ -143,19 +172,56 @@ def test_watch_cleanup_respects_another_restore(window, done):
     assert window.part.read_bytes() == b"other job"
 
 
-def test_delayed_watch_cleanup_never_unlinks_a_replacement(window):
-    from types import SimpleNamespace
+@pytest.mark.parametrize("watched", [False, True])
+def test_success_cleans_watch_files_immediately(window, watched):
+    window.part.write_bytes(b"watched")
+    if watched:
+        window._watch(0)
+    window._end_watch(0, True)
+    assert not window.part.exists()
+    assert not list(window.part.parent.glob("*.m3u8*"))
+    assert not gui.watch_owner(window.part).exists()
+
+
+def test_delayed_watch_cleanup_never_unlinks_a_replacement(window, monkeypatch):
+    from pathlib import Path
 
     window.part.write_bytes(b"watched")
-    window._watch_index = SimpleNamespace(part=window.part, write=lambda *a, **kw: None)
-    window._watched.add(id(window.jobs[0]))
-    window._end_watch(0, True)
+    unlink = Path.unlink
+
+    def busy(path, *args, **kwargs):
+        if path == window.part:
+            raise PermissionError("player holds file")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "unlink", busy)
+        window._end_watch(0, True)
     assert window.part.exists()
     other = window.part.with_name("new.part")
     other.write_bytes(b"new job")
     other.replace(window.part)
     window._clean_leftovers()
     assert window.part.read_bytes() == b"new job"
+
+
+def test_cleanup_retries_when_a_player_releases_the_file(window, monkeypatch):
+    from pathlib import Path
+
+    window.part.write_bytes(b"watched")
+    unlink = Path.unlink
+
+    def busy(path, *args, **kwargs):
+        if path == window.part:
+            raise PermissionError("player holds file")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "unlink", busy)
+        window._end_watch(0, True)
+    assert window.part.exists()
+    window._update_watch()
+    assert not window.part.exists()
 
 
 @pytest.mark.parametrize("done", [False, True])
@@ -180,3 +246,21 @@ def test_replacement_before_exit_callback_keeps_its_part(window, monkeypatch, do
     window._end_watch(0, done)
     window._clean_leftovers()
     assert window.part.read_bytes() == b"new job"
+
+def test_watch_requires_ownership_and_a_complete_fragment(window):
+    from struct import pack
+
+    window.current = 0
+    window.proc = gui.QProcess(window)
+    try:
+        check = gui.MainWindow._watchable
+        header = pack(">I4sI4sI4s", 8, b"moov", 8, b"moof", 12, b"mdat")
+        window.part.write_bytes(header + b"ab")
+        assert check(window, 0) is None
+        window.part.write_bytes(header + b"abcd")
+        assert check(window, 0) == window.part
+        assert not list(window.part.parent.glob("*.m3u8*"))
+        gui.watch_owner(window.part).write_text("another job")
+        assert check(window, 0) is None
+    finally:
+        window.proc = window.current = None

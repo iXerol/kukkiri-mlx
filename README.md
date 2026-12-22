@@ -123,7 +123,8 @@ GPU decoder cannot read directly (AVI, WMV, MPEG-TS, ...) are converted to MP4 f
 
 Subtitles are kept. Image subtitles (e.g. Blu-ray) need an `.mkv` output: `-o restored.mkv`.
 
-Use **Watch** in the app to play `<output>.part` in VLC while the restore runs.
+Use **Watch** in the app to open the growing video in your default MP4 player. To pick a different player, use **Open with…** in the Watch menu.
+If playback catches up and stops, click **Watch** again to open the updated file.
 Only one restore can write to an output path at a time. The final file appears after muxing succeeds.
 
 The source compatibility check uses ffprobe. Damage can still surface during decoding.
