@@ -16,7 +16,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from kukkiri.errors import FFmpegError
+from kukkiri.errors import FFmpegError, NoVideoTrack
 from kukkiri.constants import DEFAULT_CRF, FRAME_EXT
 from kukkiri.mux import FrameTimeline
 from kukkiri.tools import tool
@@ -104,7 +104,9 @@ def probe(video: Path) -> dict:
     if proc.returncode != 0:
         raise FFmpegError(f"ffprobe could not read {Path(video).name}: {proc.stderr.strip()[-300:]}")
     j = json.loads(proc.stdout, strict=False)
-    if not j.get("streams") or not all(j["streams"][0].get(k) for k in ("width", "height")):
+    if not j.get("streams"):
+        raise NoVideoTrack(f"{Path(video).name} has no video track")
+    if not all(j["streams"][0].get(k) for k in ("width", "height")):
         raise FFmpegError(f"ffprobe found no usable video stream in {Path(video).name}")
     s, f = j["streams"][0], j.get("format", {})
 

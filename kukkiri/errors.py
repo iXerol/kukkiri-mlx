@@ -13,6 +13,10 @@ class SourceDecodeError(FFmpegError):
     pass
 
 
+class NoVideoTrack(FFmpegError):
+    pass
+
+
 class SourceTruncated(SourceDecodeError):
 
     def __init__(self, decoded: int, expected: int, fps: float, detail: str = ""):
