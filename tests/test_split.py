@@ -355,11 +355,17 @@ def test_a_writer_that_stops_is_named_and_the_parts_are_kept(tmp_path, monkeypat
     (job / "part000.json").write_text(json.dumps({
         "output_bytes": part.stat().st_size, "frames": 250, "width": 320, "height": 240, "frames_touched": 0,
         "n_tracks": 0, "n_clips": 0, "source_bitrate": 0, "tracks": []}))
+    from kukkiri.remaster import frame_schedule
+    from kukkiri.video_io import probe
+
+    timing, _, _ = frame_schedule(src, probe(src), cfg)
     (job / "job.json").write_text(json.dumps({
-        "identity": _identity(src, cfg, None, tmp_path), "readable": str(src), "parts": [[0, 250]], "repaired": False}))
+        "identity": _identity(src, cfg, None, tmp_path), "readable": str(src), "parts": [[0, 250]],
+        "repaired": False, "timing": timing}))
     with pytest.raises(RuntimeError, match="mux failed.*wmav2.*parts are kept"):
         split.remaster_split(src, dst, tmp_path, config=cfg, gpus=[None])
-    assert part.exists() and not list(tmp_path.glob("o.mp4.part"))
+    assert part.exists()
+    assert not dst.exists()
 
 
 @pytest.mark.parametrize("resume, kept", [("v2", True), ("v1", False)])

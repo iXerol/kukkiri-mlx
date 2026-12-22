@@ -13,6 +13,7 @@ def test_advanced_scrolls_in_a_short_window_and_the_wheel_changes_no_setting(tmp
     app = QApplication.instance() or QApplication([])
     w = gui.MainWindow()
     area = w.findChild(gui.SettingsArea)
+    w.advanced_btn.setChecked(False)
     w.resize(1040, 640)
     w.show()
     app.processEvents()

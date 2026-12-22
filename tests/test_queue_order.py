@@ -81,7 +81,7 @@ def test_the_list_is_saved_when_a_status_changes_with_its_time(win, monkeypatch)
 
 
 @pytest.mark.parametrize("kept", [True, False])
-def test_a_failed_restore_whose_part_is_the_kept_video_is_not_deleted(win, tmp_path, kept, monkeypatch):
+def test_a_failed_restore_does_not_delete_an_unowned_part(win, tmp_path, kept, monkeypatch):
     monkeypatch.setattr(win, "_next", lambda: None)
     win.current, win.jobs[0].output = 0, tmp_path / "o.mp4"
     part = gui.partial_path(win.jobs[0].output)
@@ -96,7 +96,7 @@ def test_a_failed_restore_whose_part_is_the_kept_video_is_not_deleted(win, tmp_p
     win._read()
     win._finished(1, None)
     win.current = None
-    assert part.exists() == kept
+    assert part.read_bytes() == b"restored"
     assert win.jobs[0].status.startswith("Failed")
 
 
