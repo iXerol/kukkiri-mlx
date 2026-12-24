@@ -441,7 +441,7 @@ def keep_partial(part: Path) -> Path:
 
 @contextmanager
 def final_stage(dst: Path):
-    from kukkiri.split import _lock, _unlock
+    from kukkiri.split import _lock, _unlock, hide_work_path
 
     # Keep one recoverable staging location per destination. An interrupted
     # faststart may have left nearly a full movie here.
@@ -451,6 +451,7 @@ def final_stage(dst: Path):
         if folder.is_symlink():
             raise OSError(f"Cannot stage video in a symlink: {folder}")
         folder.mkdir(mode=0o700, exist_ok=True)
+        hide_work_path(folder)
         # An orphaned FFmpeg process can still hold the previous file open.
         # Use a distinct path for the next remux even after unlinking it.
         for old in folder.iterdir():

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from contextlib import contextmanager
 from itertools import accumulate
@@ -89,6 +90,19 @@ def lock_path(job: Path) -> Path:
     return job.with_name(job.name + ".lock")
 
 
+def hide_work_path(path: Path) -> None:
+    """Keep existing recovery and lock paths while hiding them in Finder."""
+    if sys.platform != "darwin":
+        return
+    try:
+        current = path.lstat()
+        if not stat.S_ISLNK(current.st_mode) and not current.st_flags & stat.UF_HIDDEN:
+            os.chflags(path, current.st_flags | stat.UF_HIDDEN, follow_symlinks=False)
+    except OSError:
+        # Some external volumes do not support BSD file flags.
+        pass
+
+
 def lock_file(f) -> None:
     if os.name == "nt":
         import msvcrt
@@ -120,6 +134,7 @@ def _lock(job: Path):
         if e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLOCK", errno.EDEADLK)):
             raise JobBusy(f"another kukkiri is already restoring to {job.name[: -len(JOB_SUFFIX)]}") from None
         raise
+    hide_work_path(lock_path(job))
     return f
 
 
@@ -349,6 +364,7 @@ def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minut
         raise JobBusy(f"another kukkiri has just restored to {Path(dst).name}")
     try:
         job.mkdir(exist_ok=True)
+        hide_work_path(job)
         if restart:
             _clear(job)
         def once():

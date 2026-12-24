@@ -909,9 +909,11 @@ _HELD: dict = {}
 
 
 def _make_work(scratch) -> Path:
-    from kukkiri.split import lock_file
+    from kukkiri.split import hide_work_path, lock_file
 
     work = Path(tempfile.mkdtemp(prefix="kukkiri_", dir=str(scratch) if scratch else None))
+    if scratch:
+        hide_work_path(work)
     f = open(work / IN_USE, "w")
     try:
         lock_file(f)

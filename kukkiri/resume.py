@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from kukkiri.errors import Explained, FFmpegError
-from kukkiri.split import _fsync, _identity, _lock, _unlock, _write_json, job_dir
+from kukkiri.split import _fsync, _identity, _lock, _unlock, _write_json, hide_work_path, job_dir
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,7 @@ def session(dst, src, cfg, threshold, weights, patch, section, restart):
                 raise Explained(f"Saved progress in {root} belongs to a different input or settings. "
                                 "Use the same settings, choose another output, or use --restart to discard it.")
         root.mkdir(mode=0o700, exist_ok=True)
+        hide_work_path(root)
         if not marker.exists():
             _write_json(marker, ident)
         checkpoint = Checkpoint(root)

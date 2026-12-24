@@ -22,6 +22,8 @@ During checkpointed restores, the playable prefix can end before the last decode
 
 During a run, GUI **Watch** opens the growing fragmented MP4 through a temporary `.mp4` link once the first complete fragment is available. It uses the system's default MP4 player and offers **Open with…** in the Watch menu. If playback stops at the current end, click **Watch** again. After a successful restore, the GUI removes its temporary Watch files. An open Watch stream can stop at that point, and the completed video is available at the output path. The optional CLI flag `--live FOLDER` publishes a separate HLS stream for one input at `FOLDER/index.m3u8`. Neither playback path is the checkpoint store.
 
+On macOS, Finder hides the recovery, split-job and mux directories and their locks on volumes that support hidden file flags. Use Command–Shift–Period to show them. The growing `.part` file stays visible.
+
 ## Frame rate and stream timing
 
 | Setting | Output cadence |
