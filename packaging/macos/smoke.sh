@@ -1,5 +1,5 @@
 set -euo pipefail
-app="$PWD/dist/Kukkiri MLX.app"
+app="${KUKKIRI_DIST:-$PWD/dist}/Kukkiri MLX.app"
 export PYTHONHOME="$app/Contents/Resources"
 export PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1
 export PATH="$PYTHONHOME/bin:/usr/bin:/bin"

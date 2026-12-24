@@ -14,7 +14,7 @@ from PIL import Image
 
 here = Path(__file__).resolve().parent
 repo = here.parents[1]
-app = repo / "dist" / "Kukkiri MLX.app"
+app = Path(os.getenv("KUKKIRI_DIST", repo / "dist")) / "Kukkiri MLX.app"
 base = Path(sys.base_prefix)
 if sys.prefix == sys.base_prefix or not (base / "Python").exists() or os.uname().machine != "arm64":
     sys.exit("Use a Homebrew framework Python virtual environment on Apple Silicon.")
