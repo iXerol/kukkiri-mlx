@@ -2,6 +2,7 @@
 from pathlib import Path
 import subprocess
 import sys
+from runtime_package import split_runtime
 
 app = Path("dist/Kukkiri MLX.app")
 worker = app / "Contents/Resources/bin/python3"
@@ -31,5 +32,6 @@ for path in app.rglob("*"):
 for bundle in sorted(app.rglob("*.framework"), reverse=True):
     if not bundle.is_symlink():
         sign(bundle / "Versions/A")
+split_runtime(app)
 sign(app)
 subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)

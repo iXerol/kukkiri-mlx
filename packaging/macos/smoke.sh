@@ -3,6 +3,16 @@ app="${KUKKIRI_DIST:-$PWD/dist}/Kukkiri MLX.app"
 test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "com.ixerol.kukkiri-mlx"
 export PYTHONHOME="$app/Contents/Resources"
 export PYTHONPATH="$PYTHONHOME/worker"
+if [[ -f "$PYTHONHOME/Runtime.plist" ]]; then
+    runtime_test=$(mktemp -d)
+    trap 'rm -rf "$runtime_test"' EXIT
+    export KUKKIRI_SMOKE_ROOT="$runtime_test"
+    "$app/Contents/MacOS/Kukkiri MLX" --smoke-test
+    digest=$(plutil -extract digest raw "$PYTHONHOME/Runtime.plist")
+    export PYTHONHOME="$runtime_test/$digest"
+else
+    "$app/Contents/MacOS/Kukkiri MLX" --smoke-test
+fi
 export PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1
 export PATH="$PYTHONHOME/bin:/usr/bin:/bin"
 cd "${RUNNER_TEMP:-/tmp}"

@@ -13,6 +13,7 @@ import tomllib
 from importlib.util import find_spec
 
 from PIL import Image
+from runtime_package import split_runtime
 
 here = Path(__file__).resolve().parent
 repo = here.parents[1]
@@ -121,6 +122,9 @@ def build():
                 CFBundleIconFile="Kukkiri.icns", NSHighResolutionCapable=True, LSMinimumSystemVersion="14.0",
                 CFBundleVersion=os.getenv("GITHUB_RUN_NUMBER", "1"), CFBundleShortVersionString=version)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    # Developer ID builds split after signing the nested executables.
+    if not os.getenv("RELEASE_TAG") and not os.getenv("KUKKIRI_OFFLINE"):
+        split_runtime(app)
     run("codesign", "--force", "--sign", "-", app)
     run("codesign", "--verify", "--strict", app)
 

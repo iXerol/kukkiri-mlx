@@ -64,7 +64,7 @@ jobs:
         run: bash packaging/macos/smoke.sh
       - name: Archive ad hoc app
         if: github.event_name == 'workflow_dispatch'
-        run: ditto -c -k --keepParent "dist/Kukkiri MLX.app" macOS-arm64-adhoc.zip
+        run: ditto -c -k dist macOS-arm64-adhoc.zip
       - uses: actions/upload-artifact@v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
@@ -79,6 +79,7 @@ jobs:
           MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: bash packaging/macos/sign-release.sh
       - name: Submit signed app for notarization
         if: github.event_name == 'release'
@@ -86,11 +87,13 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-        run: .venv/bin/python packaging/macos/notarize.py macOS-arm64-signed.zip
+        run: |
+          .venv/bin/python packaging/macos/notarize.py dist/Kukkiri-Runtime-macOS-arm64.zip
+          .venv/bin/python packaging/macos/notarize.py macOS-arm64-signed.zip
       - name: Staple and verify notarized app
         if: github.event_name == 'release'
         run: |
-          rm -rf dist
+          rm -rf "dist/Kukkiri MLX.app"
           ditto -x -k macOS-arm64-signed.zip dist
           xcrun stapler staple "dist/Kukkiri MLX.app"
           xcrun stapler validate "dist/Kukkiri MLX.app"
@@ -106,4 +109,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" Kukkiri-MLX-macOS-arm64.zip
+        run: gh release upload "$RELEASE_TAG" dist/Kukkiri-Runtime-macOS-arm64.zip Kukkiri-MLX-macOS-arm64.zip
