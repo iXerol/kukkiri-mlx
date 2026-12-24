@@ -18,7 +18,7 @@ app = Path(os.getenv("KUKKIRI_DIST", repo / "dist")) / "Kukkiri MLX.app"
 base = Path(sys.base_prefix)
 if sys.prefix == sys.base_prefix or not (base / "Python").exists() or os.uname().machine != "arm64":
     sys.exit("Use a Homebrew framework Python virtual environment on Apple Silicon.")
-for name in ("PySide6", "mlx", "torch", "ltx_core_mlx", "rfdetr", "certifi"):
+for name in ("mlx", "torch", "ltx_core_mlx", "rfdetr", "certifi"):
     if not find_spec(name):
         sys.exit(f"Install {name} before building.")
 app.parent.mkdir(exist_ok=True)
@@ -71,39 +71,18 @@ def build():
                                    "kukkiri", "kukkiri-*.dist-info", "direct_url.json")
     shutil.copytree(sysconfig.get_path("stdlib"), stdlib, ignore=ignore, symlinks=True)
     packages = Path(sysconfig.get_path("purelib"))
-    qt_modules = {"QtCore", "QtGui", "QtWidgets", "QtNetwork", "QtSvg", "QtDBus"}
-    plugins = {"platforms", "styles", "imageformats", "tls", "networkinformation", "iconengines"}
 
     def runtime_only(directory, names):
         skipped = ignore(directory, names)
         folder = Path(directory).relative_to(packages).as_posix()
         if folder == ".":
             skipped.update({"pip", "pytest", "_pytest"})
+            skipped.update(n for n in names if n.lower().startswith(("pyside6", "shiboken6")))
         elif folder in ("torch", "mlx"):
             skipped.update({"include", "share"})
-        elif folder == "PySide6":
-            skipped.update({"include", "typesystems", "scripts", "glue"})
-            skipped.update(n for n in names if n.startswith("libpyside6qml") or
-                           (n.startswith("Qt") and n.endswith(".so") and n.split(".")[0] not in qt_modules))
-        elif folder == "PySide6/Qt":
-            skipped.update(set(names) - {"lib", "plugins", "translations"})
-        elif folder == "PySide6/Qt/lib":
-            skipped.update(n for n in names if n.endswith(".framework") and n.split(".")[0] not in qt_modules)
-        elif folder == "PySide6/Qt/plugins":
-            skipped.update(set(names) - plugins)
-        elif folder == "PySide6/Qt/plugins/imageformats":
-            skipped.add("libqpdf.dylib")
         return skipped
 
     shutil.copytree(packages, site, ignore=runtime_only, symlinks=True)
-    for binary in (site / "PySide6").rglob("*"):
-        if binary.is_symlink() or not binary.is_file():
-            continue
-        if binary.suffix not in (".so", ".dylib") and binary.name not in qt_modules:
-            continue
-        if "x86_64" in subprocess.check_output(["lipo", "-archs", binary], text=True):
-            run("lipo", binary, "-thin", "arm64", "-output", binary)
-            run("codesign", "--force", "--sign", "-", binary)
     shutil.copytree(repo / "kukkiri", site / "kukkiri", ignore=ignore)
     shutil.copyfile(here / "kukkiri_mac.py", site / "kukkiri_mac.py")
     core = site / "ltx_core_mlx"

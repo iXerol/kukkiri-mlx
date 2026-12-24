@@ -27,19 +27,6 @@ if torch.backends.mkldnn.is_available():
     result = torch.nn.functional.conv2d(input_tensor, weight).to_dense()
     torch.testing.assert_close(result, torch.full((1, 64, 126, 126), 576.0))
 PY
-# Hosted runners need not expose Metal.
-QT_QPA_PLATFORM=offscreen python3 -c '
-from kukkiri.gui import QApplication, MainWindow
-app = QApplication([])
-window = MainWindow()
-for version in ("v1", "v1.1", "v1.2"):
-    assert window.model.findData(f"kiyo-ltx-{version}") >= 0
-window.advanced_btn.setChecked(True)
-assert window.vr.findData("sbs-fisheye") >= 0
-assert window.gpu_memory.count() >= 1
-assert window.gpu_memory.itemData(0) == ""
-assert all(box.parent() is not None and not box.isHidden()
-           for box in (window.vr, window.gpu_memory, window.ram_limit, window.gpu_time))
-'
+test ! -d "$PYTHONHOME"/lib/python*/site-packages/PySide6
 test -f "$PYTHONHOME"/lib/python*/site-packages/mlx/lib/mlx.metallib
 test -d "$PYTHONHOME"/lib/python*/site-packages/ltx_core_mlx
