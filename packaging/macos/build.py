@@ -3,7 +3,6 @@ import os
 import json
 from pathlib import Path
 import plistlib
-import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +12,7 @@ import tomllib
 from importlib.util import find_spec
 
 from PIL import Image
-from runtime_package import split_runtime
+from runtime_package import release_version, split_runtime
 
 here = Path(__file__).resolve().parent
 repo = here.parents[1]
@@ -63,11 +62,10 @@ def relocate(path):
 
 
 def build():
-    tag = os.getenv("RELEASE_TAG") or "v0.1.0"
-    release = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+)(?:-beta\.[1-9][0-9]*)?", tag)
-    if release is None:
-        sys.exit("Expected a release tag like v1.2.3 or v1.2.3-beta.1")
-    version = release.group(1)
+    try:
+        version = release_version()
+    except ValueError as error:
+        sys.exit(str(error))
     mac.mkdir(parents=True)
     bin_dir.mkdir(parents=True)
     ignore = shutil.ignore_patterns("*.app", "config-*-darwin", "__pycache__", "*.pyc", "site-packages", "__editable__*",
@@ -124,7 +122,7 @@ def build():
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     # Developer ID builds split after signing the nested executables.
     if not os.getenv("RELEASE_TAG") and not os.getenv("KUKKIRI_OFFLINE"):
-        split_runtime(app)
+        split_runtime(app, version)
     run("codesign", "--force", "--sign", "-", app)
     run("codesign", "--verify", "--strict", app)
 
