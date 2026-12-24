@@ -105,7 +105,7 @@ def probe(video: Path) -> dict:
         raise FFmpegError(f"ffprobe could not read {Path(video).name}: {proc.stderr.strip()[-300:]}")
     j = json.loads(proc.stdout, strict=False)
     if not j.get("streams"):
-        raise NoVideoTrack(f"{Path(video).name} has no video track")
+        raise NoVideoTrack(f"{Path(video).name} has no usable video track")
     if not all(j["streams"][0].get(k) for k in ("width", "height")):
         raise FFmpegError(f"ffprobe found no usable video stream in {Path(video).name}")
     s, f = j["streams"][0], j.get("format", {})
