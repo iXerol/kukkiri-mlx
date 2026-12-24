@@ -47,6 +47,7 @@ def test_the_windows_open_with_dialog_does_not_hold_the_app_up(tmp_path, monkeyp
 def window(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
 
+    monkeypatch.setenv("HOME", str(tmp_path))
     ini = str(tmp_path / "kukkiri.ini")
     monkeypatch.setattr(gui, "QSettings", lambda *_a: QtCore.QSettings(ini, QtCore.QSettings.Format.IniFormat))
     monkeypatch.setattr(gui, "_nvidia_gpus", lambda: [])
@@ -55,7 +56,9 @@ def window(tmp_path, monkeypatch):
     w.jobs = [gui.Job(tmp_path / "in.mp4", "", "", output=tmp_path / "out.mp4")]
     w.part = partial_path(w.jobs[0].output)
     w._watch_id = "initial"
-    gui.watch_owner(w.part).write_text(w._watch_id)
+    marker = gui.watch_owner(w.part)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(w._watch_id)
     monkeypatch.setattr(w, "_watchable", lambda row: w.part if row == 0 else None)
     w.opened = []
     monkeypatch.setattr(gui, "_open_with", lambda path, _window=0: w.opened.append(("open", path)))

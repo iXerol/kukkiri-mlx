@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -62,7 +63,11 @@ def partial_path(dst: Path) -> Path:
 
 
 def watch_owner(part: Path) -> Path:
-    return part.with_name(part.name + ".kukkiri-watch")
+    if sys.platform != "darwin":
+        return part.with_name(part.name + ".kukkiri-watch")
+    folder = Path.home() / "Library/Application Support/Kukkiri MLX/Watch"
+    key = hashlib.sha256(os.fsencode(part.parent.resolve() / part.name)).hexdigest()
+    return folder / (key + ".kukkiri-watch")
 
 
 def _unlink(path: Path) -> None:
@@ -544,9 +549,13 @@ class LiveMuxer:
             # Invalidate a previous GUI's cleanup permission even for a CLI
             # replacement. The GUI checks this token under the same output lock.
             owner = watch_owner(self.video_only)
+            legacy = self.video_only.with_name(self.video_only.name + ".kukkiri-watch")
+            if legacy != owner:
+                legacy.unlink(missing_ok=True)
             owner.unlink(missing_ok=True)
             attempt = os.environ.get("KUKKIRI_WATCH_ID")
             if attempt:
+                owner.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with owner.open("x") as marker:
                     marker.write(attempt)
             live = self.live_dir

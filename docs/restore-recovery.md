@@ -24,6 +24,8 @@ During a run, GUI **Watch** opens the growing fragmented MP4 through a temporary
 
 On macOS, Finder hides the recovery, split-job and mux directories and their locks on volumes that support hidden file flags. Use Command–Shift–Period to show them. The growing `.part` file stays visible.
 
+The `.kukkiri-watch` marker identifies the attempt that owns a growing file. On macOS it lives under `~/Library/Application Support/Kukkiri MLX/Watch/` and is keyed by the output path. Other platforms store it beside the growing file. Cleanup checks it while holding the output lock so an older GUI cannot remove a newer attempt's file. A normal GUI cleanup removes the marker. If the app is terminated before cleanup, the marker may remain and is replaced when a later attempt starts.
+
 ## Frame rate and stream timing
 
 | Setting | Output cadence |
