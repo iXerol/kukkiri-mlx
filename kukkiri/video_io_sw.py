@@ -10,21 +10,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from kukkiri.errors import FFmpegError, SourceDecodeError, SourceTruncated
-from kukkiri.video_io import FROM_BGR, TO_BGR, frame_rate_mode, packet_times, probe, short_tail, visible_frames
-from kukkiri.video_io_gpu import VBR_PEAK, SharedFrameStore
-
-
-def check_decode(video: Path, got: int, expected: int, declared: int, fps: float, rc: int, why: str) -> None:
-    if not got:
-        raise SourceDecodeError(f"no frames could be read from {video.name} ({rc}): {why}")
-    lost = expected - got
-    if (rc or why or declared) and lost > 0:
-        if declared and lost <= 2 and short_tail(video, got):
-            return
-        raise SourceTruncated(got, expected, fps, why.strip())
-    if rc:
-        raise SourceDecodeError(f"ffmpeg decoder ended ({rc}): {why}")
+from kukkiri.errors import FFmpegError
+from kukkiri.tools import tool
+from kukkiri.video_io import FROM_BGR, TO_BGR, check_decode, encoder_args, frame_rate_mode, packet_times, probe, visible_frames
+from kukkiri.video_io_gpu import SharedFrameStore
 
 
 class FfmpegFrameStore(SharedFrameStore):
@@ -120,21 +109,6 @@ class FfmpegFrameStore(SharedFrameStore):
                 self._done = True
                 self.n = self._head
                 self._cv.notify_all()
-
-
-def encoder_args(codec: str, qp: int, max_bitrate: int | None) -> list[str]:
-    hevc = codec == "hevc"
-    if sys.platform == "darwin":
-        vt = ["-c:v", "hevc_videotoolbox"] if hevc else ["-c:v", "h264_videotoolbox", "-profile:v", "high"]
-        if not hevc:
-            # Signal left-sited chroma so decoders align the 4:2:0 samples correctly.
-            vt.extend(["-bsf:v", "h264_metadata=chroma_sample_loc_type=0"])
-        return [*vt, *(["-b:v", str(max_bitrate)] if max_bitrate else ["-q:v", "80"])]
-    lib = ["-c:v", "libx265" if hevc else "libx264", "-preset", "veryfast"]
-    if max_bitrate:
-        peak = str(int(max_bitrate * VBR_PEAK))
-        return [*lib, "-b:v", str(int(max_bitrate)), "-maxrate", peak, "-bufsize", peak]
-    return [*lib, "-crf", str(qp + 5 if hevc else qp)]
 
 
 class FfmpegVideoWriter:

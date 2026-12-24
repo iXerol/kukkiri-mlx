@@ -642,6 +642,25 @@ def has_adapter(version: str | None) -> bool:
     return "lora.safetensors" in RELEASES.get(version, ("", {}))[1]
 
 
+def takes_lora(version: str | None) -> bool:
+    return has_adapter(version)
+
+
+_DIGESTS: dict = {}
+
+
+def file_digest(path: str | Path) -> str:
+    st = Path(path).stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _DIGESTS:
+        _DIGESTS[key] = _sha256(Path(path))
+    return _DIGESTS[key]
+
+
+def file_id(path: str | Path) -> str:
+    return file_digest(path)[:8]
+
+
 def adapter_extra(version: str | None, strength: float) -> float:
     return strength - (0.0 if has_adapter(version) else 1.0)
 

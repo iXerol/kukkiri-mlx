@@ -1,4 +1,4 @@
-# Patch files (alpha)
+# Patch files
 
 A patch file holds only what a restore changed: the restored areas, not the whole video. It is small (about 1.5 MB for
 30 seconds of 1080p, a few percent of the restored video), and with the same original video anyone can rebuild the
@@ -37,14 +37,19 @@ ffprobe -v error -show_entries format_tags=KUKKIRI_PATCH -of default=nw=1 movie.
 
 ### Without kukkiri
 
-For a video at a steady frame rate of 30 fps or less, plain ffmpeg can apply a patch too:
+On Windows, `kukkiri-apply-<version>-windows.zip` on the [releases page](https://github.com/treehog2/kukkiri/releases)
+is a small program that only applies patches: no install, no GPU, ffmpeg included. Unzip it, start `kukkiri-apply.exe`,
+pick the original video and the patch file (or drop both on the window) and press Apply. It does what `kukkiri apply`
+does, for any frame rate, and checks the original the same way. The upstream Windows app supports upstream version 1 patches; patches created by this fork use version 2 and must be applied with this fork.
+
+On a Mac or Linux, for a video at a steady frame rate of 30 fps or less, plain ffmpeg can apply a patch too:
 
 ```
 ffmpeg -i movie.mp4 -itsoffset -0.001 -i movie.kukkiri-<model>.patch.mkv -filter_complex "[1:v:1]scale=iw*2:ih*2:flags=bilinear[m];[1:v:0][m]alphamerge[p];[0:v]format=yuv420p[o];[o][p]overlay=format=yuv420" -map "0:a?" -c:a copy -c:v libx264 -crf 16 restored.mp4
 ```
 
 It does not check that the original is the right file, and it does not handle videos above 30 fps or with an uneven
-frame rate: use `kukkiri apply` for those.
+frame rate: use `kukkiri apply` for those. Version 2 patches require this fork; preserving their timing also requires PyAV.
 
 ## The same original, exactly
 
@@ -66,5 +71,4 @@ Some videos cannot have a patch. They are restored as usual, without one, and a 
 
 ## Versions
 
-Patch files are new and their format may change. A patch made by a newer kukkiri asks you to update before applying
-it.
+This fork reads upstream version 1 patches and writes version 2 patches to preserve its timing metadata. Upstream kukkiri and kukkiri-apply may not read this fork’s version 2 patches. A patch made by a newer format may ask you to update before applying it.

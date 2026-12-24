@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.19.6
+
+Also new if you are updating from 0.19.4 or older ([0.19.5](https://github.com/treehog2/kukkiri/releases/tag/v0.19.5)): custom models, kukkiri-apply for patch files, kiyo-ltx on 6 GB cards, a faster kiyo-ltx start, and temporary files on another drive.
+
+### Improvements
+
+- The update offer shows what is new in every version since yours, not only the latest
+
+### Fixes
+
+- Patch files made on NVIDIA GPUs now match the restored video's colours exactly in the restored areas (they were about 1% off)
+
+## 0.19.5
+
+### New
+
+- Custom models: in the app, **+ Custom…** at the end of the model list adds a folder with a detector and / or a kiyo-ltx LoRA of your own, to share and use like any model. On the command line, `--model <folder>`. [What the folder holds](https://github.com/treehog2/kukkiri/blob/main/docs/weights.md#custom-models)
+- kiyo-ltx on RTX 50 GPUs can run with 4-bit weights: a little faster, with less GPU memory, and slightly less exact. Off by default. It needs the comfy-kitchen package, which is not in the Windows installer. [How to turn it on](https://github.com/treehog2/kukkiri/blob/main/docs/linux.md) (thanks to @sh202603 for the idea, [#77](https://github.com/treehog2/kukkiri/discussions/77))
+- kiyo-ltx now also runs on 6 GB NVIDIA cards from the RTX 30 series on, slowly, for videos up to 1080p ([#67](https://github.com/treehog2/kukkiri/issues/67))
+- kukkiri-apply: a small Windows program that applies patch files, for people without kukkiri. No install, no GPU. Download `kukkiri-apply-0.19.5-windows.zip` below, unzip, start it. [Details](https://github.com/treehog2/kukkiri/blob/main/docs/patches.md)
+- Patch files are no longer alpha: every later version applies the patches made by earlier ones
+
+### Improvements
+
+- `--full-frame` works at 1080p on 16 GB GPUs, and needs less GPU memory on every card (thanks to @sh202603 for the analysis, [#87](https://github.com/treehog2/kukkiri/issues/87))
+- The log says how kiyo-ltx runs on your GPU
+- kiyo-ltx starts faster and no longer pauses partway through a video to recompile for a shorter scene (thanks to @361586 for the idea, [#91](https://github.com/treehog2/kukkiri/pull/91))
+- Temporary files can go to another drive: set the environment variable `KUKKIRI_TEMP` to a folder there ([#89](https://github.com/treehog2/kukkiri/issues/89))
+
+### Fixes
+
+- A long video restored in parts goes on from its finished parts after kukkiri is updated, instead of starting over
+- Sleep or shut down when done: the saved log shows what happened after the last video, and the app says why if Windows refuses ([#85](https://github.com/treehog2/kukkiri/issues/85))
+
 ## 0.19.4
 
 ### New

@@ -167,10 +167,29 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
     import json
 
     st = Path(src).stat()
-    ident = {"source": str(Path(src).resolve()), "size": st.st_size, "mtime": int(st.st_mtime), "config": asdict(cfg),
+    meta = made_with(cfg, weights_dir)
+    config = {k: v for k, v in asdict(cfg).items() if v is not None or k not in ("custom_lora", "custom_detector")}
+    ident = {"source": str(Path(src).resolve()), "size": st.st_size, "mtime": int(st.st_mtime), "config": config,
              "threshold": threshold, "weights": str(Path(weights_dir).resolve()), "section": section,
-             "kukkiri": __version__, "detector": made_with(cfg, weights_dir)["detector"]}
+             "kukkiri": __version__, "detector": meta["detector"]}
+    custom = {k: meta[k] for k in ("lora_hash", "detector_hash") if meta.get(k)}
+    if custom:
+        ident["custom"] = custom
+    if os.environ.get("KUKKIRI_LTX_NVFP4") == "1":
+        ident["nvfp4"] = True
     return json.loads(json.dumps(ident))
+
+
+OLDEST_PARTS_VERSION = "0.19.2"
+
+
+def _same_job(saved: dict, ident: dict) -> bool:
+    from kukkiri.update import newer
+
+    if not isinstance(saved, dict) or {**saved, "kukkiri": ident["kukkiri"]} != ident:
+        return False
+    was, now = str(saved.get("kukkiri")), ident["kukkiri"]
+    return was == now or (newer(now, was) and (was == OLDEST_PARTS_VERSION or newer(was, OLDEST_PARTS_VERSION)))
 
 
 def _assign(bounds: list[list[int]], gpus: list[int]) -> dict[int, list[int]]:
@@ -405,9 +424,11 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
         _clear(job)
     if meta and meta.get("repaired"):
         raise Explained("Saved parts use a repaired copy. Choose another output or use --restart.")
-    if meta is not None and meta.get("identity") != ident:
+    if meta is not None and not _same_job(meta.get("identity"), ident):
         _clear(job)
         meta = None
+    if meta is not None:
+        meta["identity"] = ident
     if progress:
         progress(ProgressEvent(0.0, "preparing", 0, 0))
     readable = Path(meta["readable"]) if meta is not None else None

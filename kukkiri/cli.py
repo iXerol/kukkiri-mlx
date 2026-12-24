@@ -24,6 +24,7 @@ RESTORE_SENSITIVITY = {**SENSITIVITY, "high": 0.8}
 QUALITY = {"same": 1.0, "smaller": 0.7, "higher": 1.5}
 ADD_MOSAIC_THRESHOLD = 0.25
 LTX_MIN_VRAM_GB = 7.5
+LTX_SMALL_MIN_VRAM_GB = 5.5
 LTX_VR_MIN_VRAM_GB = 30
 OUTPUT_TAG = ".kukkiri"
 
@@ -181,8 +182,55 @@ def _package_versions() -> str:
     return "packages " + " ".join(out)
 
 
+APP_DEFAULT_MODEL = "kiyo-ltx-v1.2"
+
+
+def default_model(vr: bool, gb: float, models: list[str] = MODELS) -> str:
+    return APP_DEFAULT_MODEL if not vr and APP_DEFAULT_MODEL in models and gb >= LTX_MIN_VRAM_GB else models[0]
+
+
+def _custom_model(args):
+    from kukkiri import custom
+    from kukkiri.device import nvidia
+
+    if not Path(args.model).is_dir():
+        raise ValueError(f"unknown model {args.model!r}: choose one of {', '.join(MODELS)}, or give the folder of a custom model")
+    try:
+        found = custom.find(args.model)
+    except custom.Unfit as e:
+        raise ValueError(f"{args.model}: {e}") from None
+    if found.lora is not None:
+        return found, custom.lora_model()
+    import torch
+
+    gb = torch.cuda.get_device_properties(0).total_memory / 2**30 if nvidia() else 0.0
+    return found, default_model(bool(getattr(args, "vr", None)), gb)
+
+
+def _custom_check_command(args) -> int:
+    import json
+
+    from kukkiri import custom
+    from kukkiri.weights import default_dir, version_of
+
+    try:
+        found, version = custom.find(args.folder), version_of(args.model)
+        custom.check(found, Path(args.weights) if args.weights else default_dir(version), version)
+    except custom.Unfit as e:
+        print(json.dumps({"error": e.key, "args": e.fields}))
+        return 1
+    print(json.dumps({"detector": found.detector and found.detector.name, "lora": found.lora and found.lora.name}))
+    return 0
+
+
+def ltx_min_vram_gb() -> float:
+    import torch
+
+    return LTX_MIN_VRAM_GB if rocm() or torch.cuda.get_device_capability(0)[0] < 8 else LTX_SMALL_MIN_VRAM_GB
+
+
 def _ltx_mode_line(src: Path, cfg) -> str:
-    from kukkiri.remaster import _above_1080p, _ltx_map_blocks, _ltx_resident_blocks, _ltx_staged
+    from kukkiri.remaster import _above_1080p, _ltx_map_blocks, _ltx_resident_blocks, _ltx_low_memory, _ltx_staged
     from kukkiri.video_io import probe
 
     try:
@@ -190,7 +238,8 @@ def _ltx_mode_line(src: Path, cfg) -> str:
     except Exception:
         big = False
     if _ltx_staged(big):
-        return "kiyo-ltx in passes (detect, LTX, then kiyo)" + (", model blocks read from the model file" if _ltx_map_blocks() else "")
+        return ("kiyo-ltx in passes (detect, LTX, then kiyo)" + (", model blocks read from the model file" if _ltx_map_blocks() else "")
+                + (", in smaller steps for a 6 GB GPU" if _ltx_low_memory() else ""))
     keep = _ltx_resident_blocks()
     return "kiyo-ltx in one pass, " + ("the whole model on the GPU" if keep is None else
                                        f"{keep} of 48 model blocks on the GPU, the rest streamed from RAM")
@@ -274,11 +323,16 @@ def _restore(args) -> int:
         return 1
     from kukkiri.weights import default_dir, download, missing, version_of
 
+    found = None
     try:
         version = version_of(args.model)
-    except ValueError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+    except ValueError:
+        try:
+            found, model = _custom_model(args)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        version = version_of(model)
     args.model = f"kiyo-{version}"
     from kukkiri.weights import is_ltx
 
@@ -299,8 +353,8 @@ def _restore(args) -> int:
         import torch
 
         gb = torch.cuda.get_device_properties(0).total_memory / 2**30
-        if gb < LTX_MIN_VRAM_GB:
-            print(f"error: {args.model} needs a GPU with at least {LTX_MIN_VRAM_GB} GB of memory ({torch.cuda.get_device_name()}"
+        if gb < ltx_min_vram_gb():
+            print(f"error: {args.model} needs a GPU with at least {ltx_min_vram_gb()} GB of memory ({torch.cuda.get_device_name()}"
                   f" has {gb:.0f} GB); use {MODELS[0]} instead", file=sys.stderr)
             return 1
         if getattr(args, "vr", None) and gb < LTX_VR_MIN_VRAM_GB:
@@ -342,6 +396,14 @@ def _restore(args) -> int:
 
     sweep_stale_work()
     weights = Path(args.weights) if args.weights else default_dir(version)
+    if found is not None:
+        from kukkiri import custom
+
+        try:
+            custom.check(found, weights, version)
+        except custom.Unfit as e:
+            print(f"error: {found.folder}: {e}", file=sys.stderr)
+            return 1
     if missing(weights, version):
         print(f"getting the {args.model} model weights ready in {weights}", file=sys.stderr)
         try:
@@ -350,6 +412,21 @@ def _restore(args) -> int:
             print(f"error: could not download the weights: {e}", file=sys.stderr)
             return 1
     args.weights = str(weights)
+    if found is not None:
+        from kukkiri.weights import file_id
+
+        try:
+            custom.check(found, weights, version)
+        except custom.Unfit as e:
+            print(f"error: {found.folder}: {e}", file=sys.stderr)
+            return 1
+        args.custom_lora, args.custom_detector = (p and str(p) for p in (found.lora, found.detector))
+        if found.detector is not None and getattr(args, "vr", None):
+            print("note: VR finds mosaics with its own detector; the custom detector is not used", file=sys.stderr)
+            args.custom_detector = None
+        files = [f"{'LoRA' if p == args.custom_lora else 'detector'} {Path(p).name} ({file_id(p) if p == args.custom_lora else custom.detector_digest(p)[:8]})" for p in (args.custom_lora, args.custom_detector) if p]
+        print(f"custom model {found.folder.name}: restoring with {args.model}" + "".join(f", {f}" for f in files)
+              + (" in place of its own" if files else ""), file=sys.stderr)
     strength = getattr(args, "ltx_strength", None)
     if strength not in (None, 1.0) and not is_ltx(version):
         print(f"note: --ltx-strength applies to kiyo-ltx only; ignored with {args.model}", file=sys.stderr)
@@ -503,7 +580,7 @@ def _apply(args) -> int:
         print("error: give the original video and the patch file (or --info and a patch file)", file=sys.stderr)
         return 1
     original, file = Path(args.original), Path(args.patch)
-    dst = Path(args.output) if args.output else file.with_name(file.name.removesuffix(patch.SUFFIX) + ".mp4")
+    dst = Path(args.output) if args.output else patch.applied_path(file)
     for path in (original, file):
         if not path.is_file():
             print(f"error: {path} was not found", file=sys.stderr)
@@ -659,6 +736,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
                          bitrate_factor=QUALITY[getattr(args, "quality", "same")], bitrate=getattr(args, "bitrate", None),
                          ltx_strength=1.0 if getattr(args, "ltx_strength", None) is None else args.ltx_strength,
+                         custom_lora=getattr(args, "custom_lora", None), custom_detector=getattr(args, "custom_detector", None),
                          ltx_min_size=getattr(args, "ltx_min_size", LTX_MIN_SIZE_PCT) / 100)
     cfg = _fit_codec(Path(src), cfg)
     if cfg.ltx and not cfg.full_frame and pick() is Device.CUDA:
@@ -921,9 +999,9 @@ def _check(args) -> int:
             emit("{model} on this machine", "fail", "needs an NVIDIA or AMD GPU: pick {other}", {"model": "kiyo-ltx"}, other=MODELS[0])
         elif problem:
             pass
-        elif gb < LTX_MIN_VRAM_GB:
-            emit("{model} on this machine", "fail", "needs a GPU with 8 GB or more ({gb} GB here): pick {other}",
-                 {"model": "kiyo-ltx"}, gb=f"{gb:.0f}", other=MODELS[0])
+        elif gb < ltx_min_vram_gb():
+            emit("{model} on this machine", "fail", "needs a GPU with {min} GB or more ({gb} GB here): pick {other}",
+                 {"model": "kiyo-ltx"}, min=f"{ltx_min_vram_gb() + 0.5:.0f}", gb=f"{gb:.0f}", other=MODELS[0])
         elif gb < LTX_VR_MIN_VRAM_GB:
             emit("{model} on this machine", "info", "runs ({gb} GB GPU), slower than on 32 GB; for VR video pick {other}",
                  {"model": "kiyo-ltx"}, gb=f"{gb:.0f}", other=MODELS[0])
@@ -1052,7 +1130,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("-o", "--output", help="output video for one input file (.mp4, or .mkv), else an output folder "
                    "(default: <name>.kukkiri-<model>.mp4 next to each input)")
     r.add_argument("--model", help=f"model to restore with: {', '.join(MODELS)} (default: the latest, {MODELS[0]}); "
-                   "restored files are named after it")
+                   "restored files are named after it. Or the folder of a custom model: a detector (detector.pth) "
+                   "and / or one kiyo-ltx LoRA (.safetensors) of your own")
     r.add_argument("--detector", metavar="|".join(DETECTOR_NAMES), help="restore detector every model finds mosaics "
                    f"with (default: KUKKIRI_DETECTOR or {DEFAULT_DETECTOR}; v1: the one each model shipped with)")
     r.add_argument("--previews", action="store_true",
@@ -1150,6 +1229,10 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--detector", metavar="|".join(DETECTOR_NAMES), help="restore detector every model finds mosaics "
                    f"with (default: KUKKIRI_DETECTOR or {DEFAULT_DETECTOR}; v1: the one each model shipped with)")
     c.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (AMD: as PyTorch lists them; default: the first)")
+    cu = sub.add_parser("_custom")
+    cu.add_argument("folder")
+    cu.add_argument("--weights")
+    cu.add_argument("--model")
     est = sub.add_parser("estimate", help="estimate how long restoring a video will take, as one JSON line")
     est.add_argument("input", help="video file")
     est.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
@@ -1184,6 +1267,8 @@ def main(argv: list[str] | None = None) -> None:
     amd_gpu = use_discrete_amd_gpu() if args.cmd in ("restore", "add-mosaic", "check", "estimate") else None
     if args.cmd == "check":
         sys.exit(_check(args))
+    if args.cmd == "_custom":
+        sys.exit(_custom_check_command(args))
     if args.cmd == "estimate":
         sys.exit(_estimate(args))
     import faulthandler
@@ -1205,6 +1290,7 @@ def main(argv: list[str] | None = None) -> None:
         limits.apply()
 
         logging.basicConfig(level=logging.WARNING, format="%(name)s: %(message)s")
+        logging.getLogger("kukkiri.ltx").setLevel(logging.INFO)
         try:
             run_parts(Path(args.job), [int(i) for i in args.parts.split(",")], Path(args.weights), ffmpeg=args.ffmpeg)
             rc = 0
@@ -1233,6 +1319,7 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
         sys.exit(0)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(name)s: %(message)s")
+    logging.getLogger("kukkiri.ltx").setLevel(logging.INFO)
     try:
         rc = _restore(args)
     except (SystemExit, Exception, KeyboardInterrupt) as e:

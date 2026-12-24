@@ -42,8 +42,12 @@ def exact_frame_times(fps: float) -> tuple[str, list[str]]:
 
 def settings_text(meta: dict) -> str:
     parts = [str(meta.get("model") or "kukkiri")]
+    if meta.get("lora"):
+        parts[0] += f", own LoRA {meta['lora']}" + (f" ({meta['lora_hash']})" if meta.get("lora_hash") else "")
     if meta.get("detector"):
         parts[0] += ", own detector" if meta["detector"] == "own" else f", detector {meta['detector']}"
+    if meta.get("detector_file"):
+        parts[0] += f" {meta['detector_file']}" + (f" ({meta['detector_hash']})" if meta.get("detector_hash") else "")
     if meta.get("ltx_strength") is not None:
         parts.append(f"strength {meta['ltx_strength']:g}")
     if meta.get("sensitivity"):
@@ -480,6 +484,37 @@ def clean_abandoned_mux(dst: Path) -> None:
             logger.warning("Could not clean up the interrupted mux for %s: %s", dst, error)
 
 
+class PipedMp4:
+
+    def __init__(self, out: Path, fps: float, codec: str = "h264", ffmpeg: str = "ffmpeg", video_offset: float = 0):
+        self.video_offset = video_offset
+        rate, stamp = exact_frame_times(fps)
+        self.error: BaseException | None = None
+        self._err = tempfile.TemporaryFile()
+        self._p = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error", "-f", codec, "-r", rate, "-i", "-", "-c", "copy",
+                                    *stamp, "-f", "mp4", str(out)], stdin=subprocess.PIPE, stderr=self._err)
+        self.stdin = self._p.stdin
+
+    def close(self, stopping: bool = False, resumable: bool = False) -> None:
+        try:
+            self.stdin.close()
+        except OSError:
+            pass
+        if stopping:
+            self._p.kill()
+        if self._p.wait() != 0 and not stopping and self.error is None:
+            self._err.seek(0)
+            self.error = RuntimeError(self._err.read().decode(errors="replace")[-1000:].strip())
+
+
+def _has_av() -> bool:
+    try:
+        import av
+    except ImportError:
+        return False
+    return True
+
+
 def _has_video(path: Path) -> bool | None:
     from kukkiri.errors import NoVideoTrack
     from kukkiri.video_io import probe
@@ -559,8 +594,15 @@ class LiveMuxer:
                 except (JobBusy, OSError) as e:
                     logger.warning(f"the live stream stopped: {e!r}; the restore goes on")
                     self.live_dir = live = None
-            self.growing = GrowingMp4(self.src, self.video_only, fps, timeline.seconds if timeline else duration_s,
-                                     codec, live, sar, timeline)
+            if live or _has_av():
+                self.growing = GrowingMp4(self.src, self.video_only, fps, timeline.seconds if timeline else duration_s,
+                                         codec, live, sar, timeline)
+            elif timeline:
+                raise RuntimeError("PyAV is required to preserve variable frame timing")
+            else:
+                from kukkiri.video_io import probe
+
+                self.growing = PipedMp4(self.video_only, fps, codec, ffmpeg, probe(self.src)["video_offset"])
             self.stdin = self.growing.stdin
             self._resources = stack.pop_all()
 

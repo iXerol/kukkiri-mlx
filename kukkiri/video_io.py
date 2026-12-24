@@ -7,16 +7,14 @@ import math
 import os
 import re
 import subprocess
+import sys
 from fractions import Fraction
 import tempfile
 import threading
 from pathlib import Path
 from typing import NamedTuple
 
-import cv2
-import numpy as np
-
-from kukkiri.errors import FFmpegError, NoVideoTrack
+from kukkiri.errors import FFmpegError, NoVideoTrack, SourceDecodeError, SourceTruncated
 from kukkiri.constants import DEFAULT_CRF, FRAME_EXT
 from kukkiri.mux import FrameTimeline
 from kukkiri.tools import tool
@@ -53,8 +51,12 @@ def frame_rate_mode(ffmpeg: str, mode: str) -> list[str]:
 
 ACCURATE = "flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp"
 TO_BGR = f"scale=in_color_matrix=bt601:out_range=pc:{ACCURATE},format=bgr24"
-FROM_BGR = (f"scale=out_color_matrix=bt601:out_range=tv:{ACCURATE},format=yuv420p,"
+def from_bgr(matrix: str = "bt601") -> str:
+    return (f"scale=out_color_matrix={matrix}:out_range=tv:{ACCURATE},format=yuv420p,"
             "setparams=colorspace=unknown:color_primaries=unknown:color_trc=unknown")
+
+
+FROM_BGR = from_bgr()
 
 EVEN = "pad=ceil(iw/2)*2:ceil(ih/2)*2,"
 MP4_AUDIO = {"aac", "mp3", "ac3", "eac3"}
@@ -62,6 +64,22 @@ MP4_AUDIO = {"aac", "mp3", "ac3", "eac3"}
 
 
 ENCODE_MAX_SIDE = 4096
+VBR_PEAK = 1.25
+
+
+def encoder_args(codec: str, qp: int, max_bitrate: int | None) -> list[str]:
+    hevc = codec == "hevc"
+    if sys.platform == "darwin":
+        vt = ["-c:v", "hevc_videotoolbox"] if hevc else ["-c:v", "h264_videotoolbox", "-profile:v", "high"]
+        if not hevc:
+            vt.extend(["-bsf:v", "h264_metadata=chroma_sample_loc_type=0"])
+        return [*vt, *(["-b:v", str(max_bitrate)] if max_bitrate else ["-q:v", "80"])]
+    lib = ["-c:v", "libx265" if hevc else "libx264", "-preset", "veryfast"]
+    if max_bitrate:
+        peak = str(int(max_bitrate * VBR_PEAK))
+        return [*lib, "-b:v", str(int(max_bitrate)), "-maxrate", peak, "-bufsize", peak]
+    return [*lib, "-crf", str(qp + 5 if hevc else qp)]
+
 
 def _run(cmd: list[str]) -> None:
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -152,12 +170,28 @@ STANDARD_FPS = (24000 / 1001, 24.0, 25.0, 30000 / 1001, 30.0, 48.0, 50.0, 60000 
 
 
 def _cadence_fps(video: Path) -> float | None:
+    import numpy as np
+
     pts = np.unique(packet_times(video))
     if len(pts) < 2 or pts[-1] <= pts[0]:
         return None
     rate = (len(pts) - 1) / (pts[-1] - pts[0])
     off = np.abs((pts - pts[0]) - np.arange(len(pts)) / rate).max()
     return rate if off <= max(0.1, 2 / rate) else None
+
+
+def _dense_fps(video: Path) -> float | None:
+    import numpy as np
+
+    try:
+        pts = np.unique(packet_times(video))
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None
+    if len(pts) <= 10:
+        return None
+    rate = float(np.percentile(10 / (pts[10:] - pts[:-10]), 90))
+    near = min(STANDARD_FPS, key=lambda r: abs(r - rate))
+    return near if abs(near - rate) <= 0.03 * rate else next((r for r in STANDARD_FPS if r > rate), STANDARD_FPS[-1])
 
 
 def plausible_fps(declared: float, n_frames: int, duration: float, video: Path | None = None) -> float:
@@ -252,7 +286,21 @@ def packet_times(video: Path) -> tuple[float, ...]:
         return ()
 
 
+def check_decode(video: Path, got: int, expected: int, declared: int, fps: float, rc: int, why: str) -> None:
+    if not got:
+        raise SourceDecodeError(f"no frames could be read from {video.name} ({rc}): {why}")
+    lost = expected - got
+    if (rc or why or declared) and lost > 0:
+        if declared and lost <= 2 and short_tail(video, got):
+            return
+        raise SourceTruncated(got, expected, fps, why.strip())
+    if rc:
+        raise SourceDecodeError(f"ffmpeg decoder ended ({rc}): {why}")
+
+
 def source_timeline(video: Path, info: dict, frames: int) -> FrameTimeline | None:
+    import numpy as np
+
     try:
         clock = Fraction(info.get("time_base") or "0")
         packets = _packet_timing(video)
@@ -279,6 +327,8 @@ def source_timeline(video: Path, info: dict, frames: int) -> FrameTimeline | Non
 
 
 def constant_rate(timeline: FrameTimeline, nominal: float) -> float | None:
+    import numpy as np
+
     """Recognize a single grid within timestamp rounding error."""
     durations = timeline.durations
     if len(durations) < 2:
@@ -325,6 +375,8 @@ def capped_repeats(timeline: FrameTimeline, fps: float) -> list[int]:
 
 
 def same_timeline(original: tuple[float, ...], converted: tuple[float, ...]) -> bool:
+    import numpy as np
+
     if not original or len(original) != len(converted):
         return False
     # Ignore a constant start offset and up to one millisecond of muxer rounding.
@@ -333,6 +385,8 @@ def same_timeline(original: tuple[float, ...], converted: tuple[float, ...]) -> 
 
 
 def uniform_spacing(video: Path, fps: float) -> bool:
+    import numpy as np
+
     pts = packet_times(video)
     # Missing timestamps use the same nominal grid as frame_repeats.
     return len(pts) < 2 or bool(np.all(np.abs(np.diff(pts) * fps - 1) < 0.1))
@@ -340,6 +394,8 @@ def uniform_spacing(video: Path, fps: float) -> bool:
 
 def frame_repeats(video: Path, fps: float, n_frames: int, duration: float, stride: int = 1,
                   source_fps: float | None = None, *, use_pts: bool = True) -> list[int] | None:
+    import numpy as np
+
     kept = -(-n_frames // stride)
     resample = source_fps is not None and abs(source_fps / stride - fps) > 1e-6
     if not fps:
@@ -498,6 +554,8 @@ def start_decode(video: Path, ffmpeg: str = "ffmpeg") -> dict:
 def _drain_decode(handle: dict) -> None:
     import os
 
+    import numpy as np
+
     try:
         proc, info = handle["proc"], handle["info"]
         w, h = int(info["width"]), int(info["height"])
@@ -546,6 +604,8 @@ def upright(video: Path) -> tuple[int, int, Fraction]:
 
 
 def iter_frames(video: Path, ffmpeg: str = "ffmpeg", chunk: int = 16):
+    import numpy as np
+
     w, h, rate = upright(video)
     fsz = h * w * 3
     errors = tempfile.TemporaryFile()
@@ -758,6 +818,8 @@ def encode_frames(
     nvenc: bool = False,
     ffmpeg: str = "ffmpeg",
 ) -> Path:
+    import numpy as np
+
     first = None
     it = iter(frames)
     first = next(it)
@@ -822,6 +884,8 @@ def encode_frames(
 
 
 def read_frame(path: Path) -> np.ndarray:
+    import cv2
+
     img = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if img is None:
         raise FFmpegError(f"unreadable frame {path}")
@@ -829,4 +893,6 @@ def read_frame(path: Path) -> np.ndarray:
 
 
 def write_frame(path: Path, frame: np.ndarray) -> None:
+    import cv2
+
     cv2.imwrite(str(path), frame)

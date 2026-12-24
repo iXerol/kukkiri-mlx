@@ -520,3 +520,36 @@ def test_apply_preserves_completed_frames_on_source_decode_error(tmp_path):
         patch.apply(src, made, dst)
     assert not dst.exists()
     assert 0 < len(packet_times(tmp_path / "out.unfinished.mp4")) <= 90
+
+@pytest.mark.parametrize("size, tags, want", [
+    ("1280x720", [], "bt709"), ("720x480", [], "bt601"), ("720x576", [], "bt601"), ("854x480", [], "bt709"),
+    ("720x480", ["-colorspace", "bt709"], "bt709"), ("1280x720", ["-colorspace", "smpte170m"], "bt601"),
+    ("1280x720", ["-colorspace", "bt470bg"], "bt601"), ("1280x720", ["-colorspace", "bt2020nc"], "bt2020"),
+    ("1280x720", ["-colorspace", "smpte240m"], "smpte240m"), ("1280x720", ["-colorspace", "fcc"], "fcc")])
+def test_nvdec_matrix_follows_the_tag_then_the_size(tmp_path, size, tags, want):
+    video = tmp_path / "v.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", f"testsrc2=size={size}:duration=0.1",
+                    "-c:v", "libx264", *tags, str(video)], check=True)
+    assert patch.nvdec_matrix(video) == want
+
+
+def test_nvdec_matrix_of_an_unreadable_file_is_bt601(tmp_path):
+    (tmp_path / "x.mp4").write_bytes(b"not a video")
+    assert patch.nvdec_matrix(tmp_path / "x.mp4") == "bt601"
+
+
+def test_patch_writer_writes_its_picture_with_the_given_matrix(tmp_path):
+    color = torch.zeros(3, 48, 64)
+    color[0], color[1], color[2] = 60.0, 120.0, 200.0
+    for matrix in ("bt601", "bt709"):
+        out = tmp_path / f"{matrix}.patch.mkv"
+        w = patch.PatchWriter(out, 64, 48, 25.0, {"source": {}, "fps": 25.0}, matrix=matrix)
+        for _ in range(3):
+            w.write({"color": color.clone(), "alpha": torch.ones(1, 48, 64)})
+        w.close()
+        for read in ("bt601", "bt709"):
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(out), "-map", "0:v:0", "-frames:v", "1", "-vf",
+                                  f"scale=in_color_matrix={read}:in_range=tv:out_range=pc:flags=accurate_rnd+full_chroma_int,format=bgr24",
+                                  "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+            off = np.abs(np.frombuffer(raw, np.uint8).reshape(-1, 3).mean(0) - [60, 120, 200]).max()
+            assert (off < 1.5) == (read == matrix), (matrix, read, off)

@@ -368,10 +368,11 @@ def test_a_writer_that_stops_is_named_and_the_parts_are_kept(tmp_path, monkeypat
     assert not dst.exists()
 
 
-@pytest.mark.parametrize("resume, kept", [("v2", True), ("v1", False)])
-def test_a_job_resumed_with_another_detector_starts_over(tmp_path, monkeypatch, resume, kept):
+@pytest.mark.parametrize("resume, now, kept", [("v2", "0.19.4", True), ("v2", "0.19.5", True), ("v1", "0.19.4", False)])
+def test_a_job_resumed_with_another_detector_starts_over(tmp_path, monkeypatch, resume, now, kept):
     import json
 
+    import kukkiri
     import kukkiri.device as device
     import kukkiri.split as split
     import kukkiri.video_io_gpu as video_io_gpu
@@ -389,6 +390,7 @@ def test_a_job_resumed_with_another_detector_starts_over(tmp_path, monkeypatch, 
     src, dst, cfg = tmp_path / "src.mp4", tmp_path / "o.mp4", RemasterConfig(version="v4")
     src.write_bytes(b"x" * 10)
     weights.select_detector("v2")
+    monkeypatch.setattr(kukkiri, "__version__", "0.19.4")
     job = job_dir(dst)
     job.mkdir()
     part = split.part_path(job, 0, "h264")
@@ -396,6 +398,7 @@ def test_a_job_resumed_with_another_detector_starts_over(tmp_path, monkeypatch, 
     (job / "job.json").write_text(json.dumps({"identity": _identity(src, cfg, None, tmp_path), "parts": [[0, 5], [5, 10]],
                                               "readable": str(job / "gone.mp4"), "repaired": False}))
     weights.select_detector(resume)
+    monkeypatch.setattr(kukkiri, "__version__", now)
     with pytest.raises(Decided):
         split.remaster_split(src, dst, tmp_path, config=cfg, gpus=[None])
     assert part.exists() == kept
@@ -494,3 +497,32 @@ def test_folder_ignores_archived_partial_outputs(tmp_path):
         saved = keep_partial(part)
     assert collect_videos([tmp_path]) == [src]
     assert collect_videos([saved]) == [saved]
+
+@pytest.mark.parametrize("was, now, same", [
+    ("0.19.4", "0.19.4", True), ("0.19.4", "0.19.5", True), ("0.19.2", "0.20.0", True),
+    ("0.19.1", "0.19.5", False), ("0.19.5", "0.19.4", False),
+    ("0.0.0.dev0", "0.0.0.dev0", True), ("0.19.4.dev3", "0.19.5", False)])
+def test_an_update_keeps_the_finished_parts(tmp_path, monkeypatch, was, now, same):
+    import kukkiri
+    import kukkiri.split as split
+
+    monkeypatch.setattr(split, "OLDEST_PARTS_VERSION", "0.19.2")
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"x")
+    monkeypatch.setattr(kukkiri, "__version__", was)
+    saved = _identity(src, RemasterConfig(), None, tmp_path)
+    monkeypatch.setattr(kukkiri, "__version__", now)
+    assert split._same_job(saved, _identity(src, RemasterConfig(), None, tmp_path)) is same
+    assert not split._same_job(saved, _identity(src, RemasterConfig(codec="hevc"), None, tmp_path))
+    old = {**saved, "config": {k: v for k, v in saved["config"].items() if k != "codec"}}
+    assert not split._same_job(old, _identity(src, RemasterConfig(), None, tmp_path))
+
+
+def test_a_job_with_other_ltx_weights_starts_over(tmp_path, monkeypatch):
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"x")
+    monkeypatch.delenv("KUKKIRI_LTX_NVFP4", raising=False)
+    plain = _identity(src, RemasterConfig(), None, tmp_path)
+    assert "nvfp4" not in plain
+    monkeypatch.setenv("KUKKIRI_LTX_NVFP4", "1")
+    assert plain != _identity(src, RemasterConfig(), None, tmp_path)

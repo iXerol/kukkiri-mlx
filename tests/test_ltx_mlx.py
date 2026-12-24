@@ -72,7 +72,7 @@ class MlxRoutingTests(unittest.TestCase):
                 patch("kukkiri.detector.CensorDetector"), patch("kukkiri.restorer.VideoRestorer"), \
                 patch("kukkiri.weights.detector_checkpoint"), patch("kukkiri.weights.restorer_weights"), \
                 patch.object(remaster, "_ltx_staged", side_effect=AssertionError):
-            self.assertIs(remaster._load_full_frame(folder, cfg), model.return_value)
+            self.assertIs(remaster._load_full_frame(folder, cfg, {"width": 640, "height": 480}), model.return_value)
             _, restorer = remaster._build_models(folder, cfg, 0.2, 1)
             self.assertIs(restorer.ltx, model.return_value)
             self.assertEqual(restorer.ltx_min_size, cfg.ltx_min_size)
