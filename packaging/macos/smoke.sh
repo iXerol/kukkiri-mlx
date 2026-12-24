@@ -1,5 +1,6 @@
 set -euo pipefail
 app="${KUKKIRI_DIST:-$PWD/dist}/Kukkiri MLX.app"
+test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "com.ixerol.kukkiri-mlx"
 export PYTHONHOME="$app/Contents/Resources"
 export PYTHONPATH="$PYTHONHOME/worker"
 export PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1

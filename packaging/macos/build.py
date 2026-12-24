@@ -110,12 +110,15 @@ def build():
         shutil.copy(src, bin_dir / tool)
         relocate(bin_dir / tool)
     launcher = mac / "Kukkiri MLX"
-    run("clang", here / "main.c", base / "Python", "-o", launcher)
-    relocate(launcher)
+    run("xcrun", "swiftc", "-swift-version", "6", "-target", "arm64-apple-macosx14.0", "-O",
+        *sorted((here / "Native").rglob("*.swift")), "-o", launcher)
+    for localization in (here / "Native/Resources").glob("*.lproj"):
+        shutil.copytree(localization, resources / localization.name)
     Image.open(repo / "kukkiri/icon.png").save(resources / "Kukkiri.icns")
     info = dict(CFBundleExecutable=launcher.name, CFBundleName=launcher.name,
                 CFBundleIdentifier="com.ixerol.kukkiri-mlx", CFBundlePackageType="APPL",
-                CFBundleIconFile="Kukkiri.icns", NSHighResolutionCapable=True,
+                CFBundleDevelopmentRegion="en",
+                CFBundleIconFile="Kukkiri.icns", NSHighResolutionCapable=True, LSMinimumSystemVersion="14.0",
                 CFBundleVersion=os.getenv("GITHUB_RUN_NUMBER", "1"), CFBundleShortVersionString=version)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", app)
