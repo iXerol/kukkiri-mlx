@@ -117,6 +117,8 @@ def probe(video: Path) -> dict:
             return 0.0
 
     return {
+        "codec": s.get("codec_name"),
+        "pix_fmt": s.get("pix_fmt"),
         "width": int(s["width"]),
         "height": int(s["height"]),
         "time_base": s.get("time_base"),
