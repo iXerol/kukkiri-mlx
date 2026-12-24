@@ -29,6 +29,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/core.tar.gz" -C "$RUNNER_TEMP/core" --strip-components=1
           cp -R "$RUNNER_TEMP/core/packages/ltx-core-mlx/src/ltx_core_mlx" .venv/lib/python3.13/site-packages/
           cp "$RUNNER_TEMP/core/LICENSE" .venv/lib/python3.13/site-packages/ltx_core_mlx/LICENSE
+      - name: Resolve version
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(.venv/bin/python -c 'import sys; sys.path.insert(0, "packaging/macos"); from runtime_package import release_version; print(release_version())')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Test CLI and desktop behavior
         env:
           QT_QPA_PLATFORM: offscreen
@@ -64,12 +71,12 @@ jobs:
         run: bash packaging/macos/smoke.sh
       - name: Archive ad hoc app
         if: github.event_name == 'workflow_dispatch'
-        run: ditto -c -k dist macOS-arm64-adhoc.zip
+        run: ditto -c -k dist "macOS-arm64-adhoc-${{ steps.version.outputs.version }}.zip"
       - uses: actions/upload-artifact@v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
           name: macOS-arm64-adhoc
-          path: macOS-arm64-adhoc.zip
+          path: macOS-arm64-adhoc-${{ steps.version.outputs.version }}.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -80,7 +87,7 @@ jobs:
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: bash packaging/macos/sign-release.sh
+        run: bash packaging/macos/sign-release.sh "macOS-arm64-signed-${{ steps.version.outputs.version }}.zip"
       - name: Submit signed app for notarization
         if: github.event_name == 'release'
         env:
@@ -88,13 +95,13 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
-          .venv/bin/python packaging/macos/notarize.py dist/Kukkiri-Runtime-macOS-arm64.zip
-          .venv/bin/python packaging/macos/notarize.py macOS-arm64-signed.zip
+          .venv/bin/python packaging/macos/notarize.py "dist/Kukkiri-Runtime-macOS-arm64-${{ steps.version.outputs.version }}.zip"
+          .venv/bin/python packaging/macos/notarize.py "macOS-arm64-signed-${{ steps.version.outputs.version }}.zip"
       - name: Staple and verify notarized app
         if: github.event_name == 'release'
         run: |
           rm -rf "dist/Kukkiri MLX.app"
-          ditto -x -k macOS-arm64-signed.zip dist
+          ditto -x -k "macOS-arm64-signed-${{ steps.version.outputs.version }}.zip" dist
           xcrun stapler staple "dist/Kukkiri MLX.app"
           xcrun stapler validate "dist/Kukkiri MLX.app"
           spctl --assess --type execute --verbose "dist/Kukkiri MLX.app"
@@ -102,11 +109,11 @@ jobs:
           bash packaging/macos/smoke.sh --signed
       - name: Archive tested notarized app
         if: github.event_name == 'release'
-        run: ditto -c -k --keepParent "dist/Kukkiri MLX.app" Kukkiri-MLX-macOS-arm64.zip
+        run: ditto -c -k --keepParent "dist/Kukkiri MLX.app" "Kukkiri-MLX-macOS-arm64-${{ steps.version.outputs.version }}.zip"
       - name: Attach app to GitHub Release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" dist/Kukkiri-Runtime-macOS-arm64.zip Kukkiri-MLX-macOS-arm64.zip
+        run: gh release upload "$RELEASE_TAG" "dist/Kukkiri-Runtime-macOS-arm64-${{ steps.version.outputs.version }}.zip" "Kukkiri-MLX-macOS-arm64-${{ steps.version.outputs.version }}.zip"

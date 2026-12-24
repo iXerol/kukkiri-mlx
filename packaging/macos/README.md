@@ -9,8 +9,8 @@ to preserve the bundle.
 Publishing a GitHub Release on this fork builds the app, runs the same checks,
 signs it, submits it through the Apple Notary API, staples the accepted ticket,
 checks Gatekeeper, verifies the signature, smoke-tests the packaged app and
-attaches `Kukkiri-MLX-macOS-arm64.zip` and the separately signed and notarized
-`Kukkiri-Runtime-macOS-arm64.zip` to the release. These steps run in order
+attaches `Kukkiri-MLX-macOS-arm64-<version>.zip` and the separately signed and notarized
+`Kukkiri-Runtime-macOS-arm64-<version>.zip` to the release. These steps run in order
 on one macOS runner. The upload will not overwrite an existing asset.
 
 ## Signing setup

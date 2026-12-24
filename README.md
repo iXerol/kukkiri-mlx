@@ -82,7 +82,7 @@ python packaging/macos/build.py
 open "dist/Kukkiri MLX.app"
 ```
 
-Keep the local app and `Kukkiri-Runtime-macOS-arm64.zip` together until the first
+Keep the local app and `Kukkiri-Runtime-macOS-arm64-<version>.zip` together until the first
 system check or restore. Release builds can also fetch the matching archive from
 GitHub. The app verifies its SHA-256 digest and installs it in
 `~/Library/Application Support/Kukkiri MLX/Runtimes`. Set `KUKKIRI_OFFLINE=1`
