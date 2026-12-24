@@ -62,6 +62,35 @@ def partial_path(dst: Path) -> Path:
     return Path(dst).with_name(Path(dst).name + ".part")
 
 
+def publication_id(path: Path) -> str:
+    info = path.stat()
+    return f"{info.st_dev}:{info.st_ino}"
+
+
+def check_destination(dst: Path) -> None:
+    if os.environ.get("KUKKIRI_PUBLICATION_RECEIPT") and os.path.lexists(dst):
+        raise FileExistsError(f"Destination already exists: {dst}")
+
+
+def _publish(staged: Path, dst: Path) -> None:
+    receipt = os.environ.get("KUKKIRI_PUBLICATION_RECEIPT")
+    if not receipt:
+        staged.replace(dst)
+        return
+
+    # The output lock serializes Kukkiri jobs. An unrelated writer can still
+    # create the destination during faststart, so publication must be exclusive.
+    import ctypes
+
+    identity = publication_id(staged)
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    if rename(os.fsencode(staged), os.fsencode(dst), 0x04):  # RENAME_EXCL
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), dst)
+    Path(receipt).write_text(identity)
+
+
 def watch_owner(part: Path) -> Path:
     if sys.platform != "darwin":
         return part.with_name(part.name + ".kukkiri-watch")
@@ -545,6 +574,7 @@ class LiveMuxer:
         with ExitStack() as stack:
             if not job_locked:
                 stack.enter_context(output_lock(self.dst))
+            check_destination(self.dst)
             clean_abandoned_mux(self.dst)
             if self.video_only.exists():
                 keep_partial(self.video_only)
@@ -636,7 +666,7 @@ class LiveMuxer:
                 # Only publish a complete file, even if the worker is killed during faststart.
                 with final_stage(self.dst) as staged:
                     self._finish(staged)
-                    staged.replace(self.dst)
+                    _publish(staged, self.dst)
                 if os.environ.get("KUKKIRI_KEEP_PART") != "1":
                     _unlink(self.video_only)
             except BaseException:

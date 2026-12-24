@@ -965,6 +965,8 @@ def _remaster_once(*args, **kwargs) -> RemasterResult:
     job_locked = kwargs.pop("job_locked", False)
     with contextlib.ExitStack() as cleanup:
         if not kwargs.get("part") and not job_locked:
+            from kukkiri.mux import check_destination
+
             if cfg and device.pick() is Device.MPS and not kwargs.get("original"):
                 from kukkiri.resume import session
 
@@ -975,6 +977,7 @@ def _remaster_once(*args, **kwargs) -> RemasterResult:
                 from kukkiri.split import output_lock
 
                 cleanup.enter_context(output_lock(Path(dst)))
+            check_destination(Path(dst))
         work = _make_work(kwargs.pop("scratch", None))
         cleanup.callback(_remove_work, work)
         return _restore_once(*args, **kwargs, work=work, cleanup=cleanup)
