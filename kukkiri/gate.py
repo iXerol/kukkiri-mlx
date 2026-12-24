@@ -68,29 +68,52 @@ class RestorableScan:
         return asdict(self)
 
 
-def _reader(video: Path, ffmpeg: str, w: int, h: int, start: float, length: float | None) -> subprocess.Popen:
+def _reader(video: Path, ffmpeg: str, w: int, h: int, start: float, length: float | None,
+            *, bounded: bool = False) -> subprocess.Popen:
     cmd = [ffmpeg, "-v", "error"]
+    filters = f"scale={w}:{h}"
+    if bounded:
+        # Keep container-relative timestamps so a seek into a GOP cannot
+        # include an earlier keyframe or the first frame of the next slice.
+        cmd += ["-copyts", "-start_at_zero"]
+        trim = f"trim=start={start:.6f}"
+        if length is not None:
+            trim += f":end={start + length:.6f}"
+        filters = trim + "," + filters
     if start:
-        cmd += ["-ss", f"{start:.3f}"]
+        cmd += ["-ss", f"{start:.6f}"]
     if length is not None:
-        cmd += ["-t", f"{length:.3f}"]
-    cmd += ["-skip_frame", "nokey", "-i", str(video), "-vf", f"scale={w}:{h}", *frame_rate_mode(ffmpeg, "passthrough")]
+        cmd += ["-t", f"{length:.6f}"]
+    cmd += ["-skip_frame", "nokey", "-i", str(video), "-vf", filters, *frame_rate_mode(ffmpeg, "passthrough")]
     cmd += ["-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
     return subprocess.Popen(cmd, stdout=subprocess.PIPE)
 
 
-def _keyframes(video: Path, ffmpeg: str, slices: int = GATE_SLICES):
+def _keyframes(video: Path, ffmpeg: str, slices: int = GATE_SLICES,
+               *, section: tuple[float, float | None] | None = None):
     info = probe(video)
     w, h = info["width"], info["height"]
     if w > GATE_MAX_WIDTH:
         h = int(round(h * GATE_MAX_WIDTH / w / 2)) * 2
         w = GATE_MAX_WIDTH
+    start, length = section or (0.0, None)
     duration = info["duration"]
+    if section and (length is not None and length <= 0 or duration > 0 and start >= duration):
+        return
+    duration = max(0.0, duration - start)
+    if length is not None:
+        duration = min(duration, length) if duration else length
     n_slices = max(1, min(slices, os.cpu_count() or 1))
     if duration <= 0:
         n_slices = 1
     span = duration / n_slices
-    procs = [_reader(video, ffmpeg, w, h, i * span, None if n_slices == 1 else span + 0.5) for i in range(n_slices)]
+    procs = []
+    for i in range(n_slices):
+        # Only the full-video scan uses overlap between readers.
+        window = length
+        if n_slices > 1:
+            window = span if section else span + 0.5
+        procs.append(_reader(video, ffmpeg, w, h, start + i * span, window, bounded=section is not None))
     q: queue.Queue = queue.Queue(maxsize=GATE_QUEUE * n_slices)
     nbytes = w * h * 3
 
@@ -124,7 +147,7 @@ def _keyframes(video: Path, ffmpeg: str, slices: int = GATE_SLICES):
 
 
 def scan_keyframes(video: Path, detector_weights: Path, ffmpeg: str = "ffmpeg", device: str | None = None,
-                   size: str = "seg_medium") -> RestorableScan:
+                   size: str = "seg_medium", *, section: tuple[float, float | None] | None = None) -> RestorableScan:
     from kukkiri.detector import CensorDetector, RFDETRSize
 
     t0 = time.time()
@@ -144,7 +167,7 @@ def scan_keyframes(video: Path, detector_weights: Path, ffmpeg: str = "ffmpeg", 
             kept[:] = kept[::2]
             stride *= 2
 
-    for frame in _keyframes(video, ffmpeg):
+    for frame in _keyframes(video, ffmpeg, section=section):
         if seen % stride == 0:
             batch.append(frame)
             if len(batch) == GATE_BATCH:

@@ -563,6 +563,22 @@ def _restore_one(src: Path, dst: Path, args) -> int:
     from kukkiri.weights import detector_checkpoint
 
     weights = Path(args.weights)
+    selection = None
+    if args.start or args.duration:
+        selection = (_seconds(args.start or "0"), _seconds(args.duration) if args.duration else None)
+    if not args.skip_check and not args.full_frame:
+        from kukkiri.weights import detector_size, version_of
+
+        scan = scan_keyframes(src, detector_checkpoint(weights), ffmpeg=args.ffmpeg,
+                              size=detector_size(version_of(args.model)), section=selection)
+        print(f"check: mosaic on {scan.mosaic_frac:.1%} of keyframes, uncensored on {scan.genital_frac:.1%}"
+              f" ({scan.keyframes} keyframes, {hms(scan.seconds)})", file=sys.stderr)
+        if not scan.restorable:
+            err = scan.error(scan.reason)
+            kind = "already uncensored or restored" if isinstance(err, AlreadyRemasteredError) else "nothing to restore"
+            assert isinstance(err, (AlreadyRemasteredError, NotRemasterableError))
+            print(f"skipped: {kind} ({scan.reason}). Use --skip-check to restore anyway.", file=sys.stderr)
+            return 2
     if args.start or args.duration:
         with tempfile.TemporaryDirectory(prefix="kukkiri_cut_", ignore_cleanup_errors=True) as tmp:
             start, duration = _seconds(args.start or "0"), _seconds(args.duration) if args.duration else None
@@ -583,18 +599,6 @@ def _restore_one(src: Path, dst: Path, args) -> int:
                 print(f"the section starts at {hms(at, 1)}, the keyframe before {args.start}", file=sys.stderr)
                 duration = round(duration + start - begins, 3) if duration else None
             return _run_remaster(remaster, section, dst, weights, args, original=src, section=(begins, duration))
-    if not args.skip_check and not args.full_frame:
-        from kukkiri.weights import detector_size, version_of
-
-        scan = scan_keyframes(src, detector_checkpoint(weights), ffmpeg=args.ffmpeg, size=detector_size(version_of(args.model)))
-        print(f"check: mosaic on {scan.mosaic_frac:.1%} of keyframes, uncensored on {scan.genital_frac:.1%}"
-              f" ({scan.keyframes} keyframes, {hms(scan.seconds)})", file=sys.stderr)
-        if not scan.restorable:
-            err = scan.error(scan.reason)
-            kind = "already uncensored or restored" if isinstance(err, AlreadyRemasteredError) else "nothing to restore"
-            assert isinstance(err, (AlreadyRemasteredError, NotRemasterableError))
-            print(f"skipped: {kind} ({scan.reason}). Use --skip-check to restore anyway.", file=sys.stderr)
-            return 2
     return _run_remaster(remaster, src, dst, weights, args)
 
 

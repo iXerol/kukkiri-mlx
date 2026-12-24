@@ -381,3 +381,51 @@ def test_converted_vfr_schedule_ignores_long_audio(tmp_path, restore, cap):
         outputs.append(packet_times(dst))
     assert outputs[0] == outputs[1]
     assert len(outputs[0]) == (120 if cap else 180)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+@pytest.mark.parametrize("start,duration,expected", [
+    ("1.01", "2.99", [2, 3]),
+    ("1", "3", [1, 2, 3]),
+    ("4.01", None, [5, 6, 7]),
+    (None, "2", [0, 1]),
+    ("1.01", "0.3", []),
+])
+def test_initial_check_only_sees_keyframes_in_requested_section(tmp_path, monkeypatch, exact, start, duration, expected):
+    from kukkiri import cli, detector, gate, weights
+
+    src, dst = tmp_path / "input.mp4", tmp_path / "output.mp4"
+    ffmpeg("-f", "lavfi", "-i", "nullsrc=s=128x96:r=4:d=8", "-vf", "geq=lum='24+6*N':cb=128:cr=128",
+           "-c:v", "libx264", "-g", 4, "-sc_threshold", 0, "-bf", 2, src)
+    seen = []
+
+    def detect(frames, **kwargs):
+        seen.extend(round((float(frame.mean()) * 219 / 255 - 8) / 24) for frame in frames)
+        return [[] for frame in frames]
+
+    monkeypatch.setattr(detector, "CensorDetector", lambda *a, **kw: SimpleNamespace(detect_frames_fast=detect))
+    monkeypatch.setattr(gate, "_free_gpu", lambda: None)
+    monkeypatch.setattr(gate.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(weights, "detector_checkpoint", lambda path: path)
+    monkeypatch.setattr(cli, "pick", lambda: device.Device.MPS)
+    monkeypatch.setattr(gate, "GATE_MIN_KEYFRAMES", 1)
+    monkeypatch.setattr(cli, "_run_remaster", lambda *a, **kw: 0)
+    args = SimpleNamespace(start=start, duration=duration, exact_section=exact, weights=tmp_path,
+                           model="kiyo-v4", skip_check=False, full_frame=False, ffmpeg="ffmpeg")
+    # Too few keyframes to decide is not evidence of an uncensored clip.
+    assert cli._restore_one(src, dst, args) == (2 if expected else 0)
+    assert sorted(seen) == expected
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_explicit_skip_bypasses_section_check(tmp_path, monkeypatch, exact):
+    from kukkiri import cli, gate, video_io
+
+    src, dst = tmp_path / "input.mp4", tmp_path / "output.mp4"
+    monkeypatch.setattr(cli, "pick", lambda: device.Device.MPS)
+    monkeypatch.setattr(gate, "scan_keyframes", lambda *a, **kw: pytest.fail("unexpected initial check"))
+    monkeypatch.setattr(video_io, "cut_section", lambda *a, **kw: (tmp_path / "cut.mp4", 1.0))
+    monkeypatch.setattr(cli, "_run_remaster", lambda *a, **kw: 0)
+    args = SimpleNamespace(start="1.25", duration="2", exact_section=exact, weights=tmp_path,
+                           model="kiyo-v4", skip_check=True, full_frame=False, ffmpeg="ffmpeg")
+    assert cli._restore_one(src, dst, args) == 0
