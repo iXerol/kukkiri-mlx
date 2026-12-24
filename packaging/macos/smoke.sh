@@ -1,6 +1,7 @@
 set -euo pipefail
 app="${KUKKIRI_DIST:-$PWD/dist}/Kukkiri MLX.app"
 export PYTHONHOME="$app/Contents/Resources"
+export PYTHONPATH="$PYTHONHOME/worker"
 export PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1
 export PATH="$PYTHONHOME/bin:/usr/bin:/bin"
 cd "${RUNNER_TEMP:-/tmp}"

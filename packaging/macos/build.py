@@ -1,5 +1,6 @@
 """Build a local Apple Silicon app from a dedicated Homebrew Python venv."""
 import os
+import json
 from pathlib import Path
 import plistlib
 import re
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import tomllib
 from importlib.util import find_spec
 
 from PIL import Image
@@ -83,8 +85,18 @@ def build():
         return skipped
 
     shutil.copytree(packages, site, ignore=runtime_only, symlinks=True)
-    shutil.copytree(repo / "kukkiri", site / "kukkiri", ignore=ignore)
-    shutil.copyfile(here / "kukkiri_mac.py", site / "kukkiri_mac.py")
+    worker = resources / "worker"
+    shutil.copytree(repo / "kukkiri", worker / "kukkiri", ignore=ignore)
+    shutil.copyfile(here / "kukkiri_mac.py", worker / "kukkiri_mac.py")
+    shutil.copyfile(here / "bootstrap_runtime.py", worker / "bootstrap_runtime.py")
+    project = tomllib.loads((repo / "pyproject.toml").read_text())["project"]
+    requirements = project["dependencies"] + project["optional-dependencies"]["mlx"] + ["certifi"]
+    (worker / "requirements-macos.json").write_text(json.dumps(requirements))
+    shutil.copytree(Path(find_spec("ltx_core_mlx").origin).parent, worker / "ltx_core_mlx", ignore=ignore)
+    catalog = subprocess.check_output(
+        [sys.executable, "-c", "from kukkiri.weights import MODELS; from kukkiri.cli import VIDEO_EXTS; "
+         "import json; print(json.dumps(dict(models=MODELS, extensions=sorted(VIDEO_EXTS))))"], cwd=repo)
+    (resources / "Catalog.json").write_bytes(catalog)
     core = site / "ltx_core_mlx"
     if not core.exists():
         shutil.copytree(Path(find_spec("ltx_core_mlx").origin).parent, core, ignore=ignore)
