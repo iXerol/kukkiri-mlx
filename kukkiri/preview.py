@@ -71,7 +71,7 @@ def render_preview(src: Path, restored: Path, start: float, fps: float, width: i
              f"[2:v]scale=-1:{wm_h},format=rgba,colorchannelmixer=aa={WATERMARK_OPACITY}[w];"
              f"[v][w]overlay=W-w-{margin}:{margin}")
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-hide_banner"]
-    cmd += ["-ss", f"{start + src_offset:.3f}", "-t", str(PREVIEW_S), "-i", str(src)]
+    cmd += ["-ss", f"{start + src_offset:.6f}", "-t", str(PREVIEW_S), "-i", str(src)]
     cmd += ["-ss", f"{start:.3f}", "-t", str(PREVIEW_S), "-i", str(restored)]
     cmd += ["-i", str(WATERMARK)]
     cmd += ["-filter_complex", graph, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
