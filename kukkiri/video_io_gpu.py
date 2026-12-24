@@ -62,10 +62,11 @@ def _unshown_lead(video: Path) -> int:
     return sum("D" in line for line in run.stdout.split())
 
 
-def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only_check: bool = False) -> Path | None:
+def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only_check: bool = False,
+                        *, apple: bool = False) -> Path | None:
     streams = subprocess.run(
         [tool("ffprobe"), "-v", "error", "-show_entries",
-         "format=format_name:stream=codec_type,codec_name,pix_fmt,width,height,time_base", "-of", "json", str(video)],
+         "format=format_name:stream=codec_type,codec_name,pix_fmt,width,height,time_base,field_order", "-of", "json", str(video)],
         capture_output=True, text=True,
     )
     if streams.returncode != 0:
@@ -84,7 +85,10 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     container_ok = bool(GPU_READABLE_CONTAINERS & formats)
     pix_fmt = next((st.get("pix_fmt") for st in j.get("streams", []) if st.get("codec_type") == "video"), None)
     video_ok = pix_fmt in GPU_READABLE_PIX_FMTS.get(codecs.get("video"), ())
-    field = codecs.get("video") == "h264" and _field_coded(video)
+    # Hidden preroll counts as packets but not displayed frames. On a short
+    # sample it can make a progressive edit look like two fields per frame.
+    progressive = apple and first.get("field_order") == "progressive"
+    field = codecs.get("video") == "h264" and not progressive and _field_coded(video)
     video_ok = video_ok and not field
     audio = [st.get("codec_name") for st in j.get("streams", []) if st.get("codec_type") == "audio"]
     audio_ok = all(a in MUXABLE_AUDIO for a in audio)
@@ -94,6 +98,16 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     # audio headers used by the growing output.
     if audio_ok and not field and "mpegts" not in formats and device.rocm():
         return Path(video)
+    # FFmpeg handles edit lists and codecs outside the NVDEC allowlist.
+    # Keep TS timestamp repair and field-to-frame normalization separate.
+    direct = apple and not field and "mpegts" not in formats
+    if direct and audio_ok:
+        return Path(video)
+    if direct:
+        # Preserve the original bitstream when only audio needs conversion.
+        # Matroska can carry codecs such as VP8 that MP4 cannot.
+        container_ok = False
+        video_ok = True
     if container_ok and video_ok:
         lead = _unshown_lead(video) if "mov" in formats else 0
         # NVDEC can return hidden preroll pictures that FFmpeg discards.
@@ -107,7 +121,8 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
             return Path(video)
     if only_check:
         return None
-    out = Path(out_dir) / "source_readable.mp4"
+    suffix = ".mkv" if direct and codecs["video"] not in GPU_READABLE_PIX_FMTS else ".mp4"
+    out = Path(out_dir) / ("source_readable" + suffix)
     from kukkiri.video_io import ENCODE_MAX_SIDE, mp4_timing_args, packet_times
 
     vcodec = ["-c:v", "copy"]
@@ -132,7 +147,7 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     # A split job can reuse this path on resume. Never expose a failed conversion.
     with tempfile.TemporaryDirectory(dir=out_dir) as folder:
         staged = Path(folder) / out.name
-        cmd += [*vcodec, *acodec, "-movflags", "+faststart", str(staged)]
+        cmd += [*vcodec, *acodec, str(staged)]
         run = subprocess.run(cmd, capture_output=True, text=True)
         if run.returncode != 0:
             raise FFmpegError(f"could not make {Path(video).name} readable ({run.returncode}): {run.stderr[-500:]}")

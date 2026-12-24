@@ -305,3 +305,24 @@ def test_conversion_keeps_source_schedule(tmp_path, monkeypatch, pix_fmt, contai
         else:
             assert expected[1] is None and len(expected[2].durations) == 60
         assert frame_schedule(out, probe(out), cfg, src) == expected
+
+
+def test_apple_direct_decode_keeps_high_chroma_and_edit_lists(tmp_path):
+    for src in (_clip(tmp_path / "444.mp4", "yuv444p"), _cut(tmp_path, "1.2", gop=90)):
+        assert gpu_readable_source(src, tmp_path, apple=True) == src
+    assert not (tmp_path / "source_readable.mp4").exists()
+
+
+def test_apple_audio_conversion_preserves_video_packets(tmp_path):
+    src = tmp_path / "input.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=128x96:duration=1",
+                    "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264", "-pix_fmt", "yuv444p",
+                    "-c:a", "flac", str(src)], check=True)
+    out = gpu_readable_source(src, tmp_path, apple=True)
+
+    def hashes(path):
+        return subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                        "packet=data_hash", "-show_data_hash", "sha256", "-of", "csv=p=0", str(path)])
+
+    assert _audio_codecs(out) == ["aac"]
+    assert hashes(out) == hashes(src)

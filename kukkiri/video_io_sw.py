@@ -12,7 +12,7 @@ import torch.nn.functional as F
 
 from kukkiri.errors import FFmpegError, SourceDecodeError, SourceTruncated
 from kukkiri.video_io import FROM_BGR, TO_BGR, frame_rate_mode, packet_times, probe, short_tail, visible_frames
-from kukkiri.video_io_gpu import VBR_PEAK, SharedFrameStore
+from kukkiri.video_io_gpu import GPU_READABLE_PIX_FMTS, VBR_PEAK, SharedFrameStore
 
 
 def check_decode(video: Path, got: int, expected: int, declared: int, fps: float, rc: int, why: str) -> None:
@@ -33,6 +33,8 @@ class FfmpegFrameStore(SharedFrameStore):
                  budget_bytes: int = 6 << 30, min_window: int = 256, stride: int = 1, ffmpeg: str = "ffmpeg",
                  start: int = 0, end: int | None = None, selection: list[int] | None = None):
         info = probe(video)
+        self._videotoolbox = (sys.platform == "darwin" and
+                              info.get("pix_fmt") in GPU_READABLE_PIX_FMTS.get(info.get("codec"), ()))
         self.video, self.ffmpeg, self.stride, self.device, self.batch = video, ffmpeg, stride, "cpu", batch
         self._src_hw = self.hw = (info["height"], info["width"])
         self._declared = info["nb_frames"]
@@ -55,7 +57,7 @@ class FfmpegFrameStore(SharedFrameStore):
 
     def _batches(self):
         h, w = self._src_hw
-        hw = ["-hwaccel", "videotoolbox"] if sys.platform == "darwin" else []
+        hw = ["-hwaccel", "videotoolbox"] if self._videotoolbox else []
         # A decoder can conceal a corrupt picture and still return the declared count.
         cmd = [self.ffmpeg, "-loglevel", "error", "-xerror", *hw, "-noautorotate", "-i", str(self.video), "-map", "0:v:0",
                *frame_rate_mode(self.ffmpeg, "passthrough"), "-vf", TO_BGR, "-f", "rawvideo", "-"]

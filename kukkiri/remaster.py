@@ -1031,7 +1031,7 @@ def _restore_once(
             raise Explained(why)
         if why:
             patch = _no_patch(patch, why)
-    readable = gpu_readable_source(src, work, ffmpeg=ffmpeg)
+    readable = gpu_readable_source(src, work, ffmpeg=ffmpeg, apple=device.pick() is Device.MPS)
     info = probe(readable)
     input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
     timeline = Path(original) if part and original else src
