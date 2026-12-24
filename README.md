@@ -100,6 +100,17 @@ existing weights. Finder launches do not inherit your shell profile.
 The app uses a local ad hoc signature and has not been notarized. Move the
 previous build out of `dist` before rebuilding.
 
+The Mac app uses SwiftUI and includes its own Python restore worker. Drop videos
+or folders on the form, choose **Restore Options**, then click **Add to Queue**
+and **Start All**. Each job keeps its own options. Drag rows to reorder them
+with all jobs visible. Use the pencil to edit a pending job. Stopping keeps
+the checkpoint and destination for the next run. Removing a row keeps files on disk.
+
+The native queue is saved in `~/Library/Application Support/Kukkiri MLX/Queue.json`.
+On first launch the app reads the previous Qt queue and restore settings.
+Qt stored shared options, so review imported jobs before starting them.
+The optional `kukkiri-gui` Python entry point still runs the cross-platform Qt UI.
+
 ### ComfyUI
 
 [ComfyUI-kukkiri](https://github.com/treehog2/ComfyUI-kukkiri) adds Kukkiri Mosaic Restore and Kukkiri Mosaic Add
@@ -191,9 +202,9 @@ How kukkiri works: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Help
 
-- **Restored areas look odd or misshapen (kiyo-ltx):** lower the kiyo-ltx strength, for example to 0.7 (Advanced in the
+- **Restored areas look odd or misshapen (kiyo-ltx):** lower the kiyo-ltx strength, for example to 0.7 (Restore Options in the
   app, `--ltx-strength 0.7` on the command line). Lower values invent less detail but restore less firmly.
-- **Some mosaic is left, often faint or in dark scenes:** set the detection sensitivity to High (Advanced, or
+- **Some mosaic is left, often faint or in dark scenes:** set the detection sensitivity to High (Restore Options, or
   `--sensitivity high`).
 - **The models do not download (no access to huggingface.co):** set a mirror, e.g. `HF_ENDPOINT=https://hf-mirror.com`
   or download the model's folder from

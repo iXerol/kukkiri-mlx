@@ -1,7 +1,7 @@
 # macOS releases
 
 Run **Actions → macOS release → Run workflow** for an ad hoc test ZIP. This
-uses no Apple credentials. The single macOS job runs the CLI and Qt checks,
+uses no Apple credentials. The single macOS job runs the CLI, native queue and legacy Qt checks,
 builds and smoke-tests the app, then uploads the ZIP as a workflow artifact.
 Download the artifact and extract it with Archive Utility or `ditto -x -k`
 to preserve the bundle.
@@ -48,5 +48,5 @@ gh secret set ASC_PRIVATE_KEY < /path/to/AuthKey.p8
 The workflow uses a temporary keychain on a fresh hosted runner and the built-in
 GitHub token to attach the release asset. The Developer ID build uses the hardened
 runtime and grants the JIT entitlement to the app launcher and bundled Python worker.
-The hosted smoke test checks the Qt UI, CLI and oneDNN CPU execution when available.
+The hosted smoke test checks the SwiftUI app and bundled worker, CLI and oneDNN CPU execution when available.
 Test MLX inference separately on Apple Silicon before publishing.
