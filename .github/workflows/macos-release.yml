@@ -29,11 +29,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/core.tar.gz" -C "$RUNNER_TEMP/core" --strip-components=1
           cp -R "$RUNNER_TEMP/core/packages/ltx-core-mlx/src/ltx_core_mlx" .venv/lib/python3.13/site-packages/
           cp "$RUNNER_TEMP/core/LICENSE" .venv/lib/python3.13/site-packages/ltx_core_mlx/LICENSE
-      - name: Test CLI and Qt behavior
+      - name: Test CLI and desktop behavior
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           pytest_args=(
+            tests/test_mac_worker.py
+            tests/test_mac_bootstrap.py
+            tests/test_restore_integrity.py::test_initial_check_only_sees_keyframes_in_requested_section
+            tests/test_restore_integrity.py::test_explicit_skip_bypasses_section_check
             tests/test_{when_done,update_check,queue_order,weights_folder,profiles,setup_options}.py
             tests/test_{apple_backend,ltx_mlx,ltx_shared_base,limits_budget,vr,sw_video,weights_root}.py
             tests/test_mux.py::test_mac_mux_worker_can_report_large_errors_before_reading_input
@@ -46,6 +50,10 @@ jobs:
             pytest_args+=(-k 'not test_read_and_write_keep_the_stored_colours')
           fi
           .venv/bin/python -m pytest -q "${pytest_args[@]}"
+          xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 \
+            packaging/macos/Native/Models/*.swift packaging/macos/Native/Services/*.swift packaging/macos/NativeTests.swift \
+            -o "$RUNNER_TEMP/NativeTests"
+          "$RUNNER_TEMP/NativeTests"
           bash -n packaging/macos/sign-release.sh
           bash -n packaging/macos/smoke.sh
       - name: Build the macOS app
