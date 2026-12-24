@@ -40,6 +40,10 @@ def test_a_split_restore_frees_the_models_of_the_video_before_it(tmp_path, monke
     assert previous() is not None
     assert cli._run_remaster(None, tmp_path / "in.mp4", tmp_path / "o.mp4", tmp_path, args) == 0
     assert seen == [None]
+    watch = next(line for line in capsys.readouterr().err.splitlines()
+                 if line.startswith("watch it while it restores:"))
+    assert str(tmp_path / "o.mp4.part") in watch
+    assert "growing MP4 files" in watch and "VLC" not in watch
 
 
 def test_truncation_stops_after_one_attempt(tmp_path, monkeypatch):

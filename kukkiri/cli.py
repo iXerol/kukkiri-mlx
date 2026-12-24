@@ -678,7 +678,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     from kukkiri.mux import partial_path
 
     subtitles = _subtitle_source(Path(original or src), Path(dst), section=bool(section))
-    print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
+    print(f"watch it while it restores: once {partial_path(dst)} appears, open it in a player that supports "
+          "growing MP4 files", file=sys.stderr)
     _RAN[0] = True
     extra = {}
     if not gpus and pick() is Device.MPS:
