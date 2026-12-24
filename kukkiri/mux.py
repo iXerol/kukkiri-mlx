@@ -113,6 +113,7 @@ def _live_stage(live: Path):
     for old in live.glob(".kukkiri-hls-*"):
         if re.fullmatch(r"\.kukkiri-hls-[0-9a-f]{32}", old.name) and old.is_dir() and not old.is_symlink():
             try:
+                _unlink(old / ".publish.m3u8")
                 clear_live(old)
                 old.rmdir()
             except OSError:
@@ -142,7 +143,7 @@ def _live_stage(live: Path):
                             name = f"seg_{count:05d}.m4s"
                             (stage / name).replace(live / name)
                             count += 1
-                        tmp = live / "index.m3u8.tmp"
+                        tmp = stage / ".publish.m3u8"
                         tmp.write_bytes(data)
                         tmp.replace(live / "index.m3u8")
                         previous = version
@@ -160,6 +161,7 @@ def _live_stage(live: Path):
         thread.join()
         if stage.exists():
             try:
+                _unlink(stage / ".publish.m3u8")
                 clear_live(stage)
                 stage.rmdir()
             except OSError as error:
