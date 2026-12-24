@@ -240,7 +240,7 @@ class _PacketMuxer:
         self.video_offset = 0.0
 
     def _run(self, src: Path, output: Path | io.IOBase, fps: float, duration_s: float, codec: str,
-             timeline: FrameTimeline | None = None) -> None:
+             timeline: FrameTimeline | None = None, audio_offset: float = 0) -> None:
         files: list = []
         try:
             import av
@@ -305,6 +305,10 @@ class _PacketMuxer:
                 origin = video.start_time * video.time_base
                 self.video_offset = round(float(origin - start), 6)
                 start = origin
+            if audio_offset:
+                start += Fraction(round(audio_offset * 1_000_000), 1_000_000)
+                if audio:
+                    ain.seek(int(start * 1_000_000), backward=True)
             packets = ain.demux(*ain.streams.audio) if audio else iter(())
             pending = next(packets, None)
 
@@ -371,7 +375,7 @@ class GrowingMp4:
 
     def __init__(self, src: Path, out: Path, fps: float, duration_s: float, codec: str = "h264",
                  live_dir: Path | None = None, sar: tuple[int, int] | None = None,
-                 timeline: FrameTimeline | None = None):
+                 timeline: FrameTimeline | None = None, audio_offset: float = 0):
         self._error = None
         self._proc = None
         if sys.platform == "darwin":
@@ -398,7 +402,8 @@ class GrowingMp4:
                         timing_fd = str(timing.fileno())
                     self._proc = subprocess.Popen(
                         [sys.executable, "-m", "kukkiri.mux", str(src), str(fd), str(fps), str(duration_s), codec,
-                         str(live_dir) if live_dir else "", sar_num, sar_den, str(control), timing_fd], pass_fds=inherited,
+                         str(live_dir) if live_dir else "", sar_num, sar_den, str(control), timing_fd, str(audio_offset)],
+                        pass_fds=inherited,
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
                     )
             except BaseException:
@@ -412,7 +417,7 @@ class GrowingMp4:
         rfd, wfd = os.pipe()
         self.stdin = os.fdopen(wfd, "wb")
         self._worker = _PacketMuxer(_PipeReader(rfd), live_dir, sar)
-        self._thread = threading.Thread(target=self._worker._run, args=(Path(src), Path(out), fps, duration_s, codec, timeline),
+        self._thread = threading.Thread(target=self._worker._run, args=(Path(src), Path(out), fps, duration_s, codec, timeline, audio_offset),
                                         daemon=True)
         self._thread.start()
 
@@ -547,6 +552,7 @@ class LiveMuxer:
         *,
         job_locked: bool = False,
         timeline: FrameTimeline | None = None,
+        audio_offset: float = 0,
     ):
         self.src, self.dst, self.live_dir = Path(src), Path(dst), Path(live_dir) if live_dir else None
         self.subtitles = Path(subtitles) if subtitles else None
@@ -558,6 +564,7 @@ class LiveMuxer:
             n, d = sar
             dar = Fraction(size[0] * n, size[1] * d)
             aspect = f"{dar.numerator}:{dar.denominator}"
+        self.audio_offset = audio_offset
         self.cut = ["-t", f"{timeline.seconds:.6f}" if timeline else f"{duration_s:.3f}"]
         self.final = ["-bsf:v", f"{codec}_metadata=sample_aspect_ratio={sar[0]}/{sar[1]}", "-aspect", aspect] if sar else []
         if codec == "hevc":
@@ -602,7 +609,7 @@ class LiveMuxer:
                     logger.warning(f"the live stream stopped: {e!r}; the restore goes on")
                     self.live_dir = live = None
             self.growing = GrowingMp4(self.src, self.video_only, fps, timeline.seconds if timeline else duration_s,
-                                     codec, live, sar, timeline)
+                                     codec, live, sar, timeline, audio_offset)
             self.stdin = self.growing.stdin
             self._resources = stack.pop_all()
 
@@ -687,8 +694,10 @@ class LiveMuxer:
         # remaining video offset and discard packets before the first frame.
         offset = self.growing.video_offset
         shift = ["-itsoffset", f"{-offset:.6f}"] if offset else []
+        if self.audio_offset:
+            shift = ["-ss", f"{self.audio_offset + offset:.6f}"]
         # An output seek would also drop subtitle cues spanning time zero.
-        trim = ["-bsf:a", r"noise=drop=lt(pts\,0)"] if offset > 0 else []
+        trim = ["-bsf:a", r"noise=drop=lt(pts\,0)"] if offset > 0 or self.audio_offset else []
 
         def mux(subtitles: tuple[list[str], list[str]]):
             rest = ["-i", str(self.video_only), *shift, *self.cut, "-i", str(self.src), *subtitles[0],
@@ -760,7 +769,7 @@ class LiveMuxer:
 
 
 if __name__ == "__main__":
-    src, fd, fps, duration, codec, live_dir, sar_num, sar_den, control, timing_fd = sys.argv[1:]
+    src, fd, fps, duration, codec, live_dir, sar_num, sar_den, control, timing_fd, audio_offset = sys.argv[1:]
     timeline = None
     if timing_fd:
         with os.fdopen(int(timing_fd), "rb") as timing:
@@ -770,7 +779,7 @@ if __name__ == "__main__":
     worker = _PacketMuxer(sys.stdin.buffer, Path(live_dir) if live_dir else None, sar)
     worker.control = int(control)
     with os.fdopen(int(fd), "wb", buffering=0) as output:
-        worker._run(Path(src), output, float(fps), float(duration), codec, timeline)
+        worker._run(Path(src), output, float(fps), float(duration), codec, timeline, float(audio_offset))
     if worker.error:
         raise worker.error
     print(worker.video_offset)

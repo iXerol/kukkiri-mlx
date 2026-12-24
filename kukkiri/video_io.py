@@ -280,6 +280,28 @@ def source_timeline(video: Path, info: dict, frames: int) -> FrameTimeline | Non
     return FrameTimeline(clock.denominator, tuple(np.diff(pts, append=int(pts[-1]) + max(1, tail)).tolist()))
 
 
+class ClipRange(NamedTuple):
+    first: int
+    stop: int
+    offset: float
+
+    @classmethod
+    def from_video(cls, video: Path, info: dict, start: float, duration: float | None) -> ClipRange:
+        from bisect import bisect_left
+
+        pts = packet_times(video)
+        if not pts or len(pts) != visible_frames(video, info["nb_frames"]):
+            raise FFmpegError("Cannot select a frame range without complete video timestamps.")
+        # User times are relative to the container. Select [start, end) in
+        # presentation order, even when packets arrive out of order.
+        origin = pts[0] - info["video_offset"]
+        first = bisect_left(pts, round(origin + start, 6))
+        stop = len(pts) if duration is None else bisect_left(pts, round(origin + start + duration, 6))
+        if first >= stop:
+            raise FFmpegError("The selected time range contains no video frames.")
+        return cls(first, stop, round(pts[first] - pts[0], 6))
+
+
 def constant_rate(timeline: FrameTimeline, nominal: float) -> float | None:
     """Recognize a single grid within timestamp rounding error."""
     durations = timeline.durations

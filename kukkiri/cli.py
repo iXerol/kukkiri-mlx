@@ -579,9 +579,11 @@ def _restore_one(src: Path, dst: Path, args) -> int:
             assert isinstance(err, (AlreadyRemasteredError, NotRemasterableError))
             print(f"skipped: {kind} ({scan.reason}). Use --skip-check to restore anyway.", file=sys.stderr)
             return 2
-    if args.start or args.duration:
+    if selection:
+        start, duration = selection
+        if getattr(args, "exact_section", False) and pick() is Device.MPS:
+            return _run_remaster(remaster, src, dst, weights, args, section=(start, duration))
         with tempfile.TemporaryDirectory(prefix="kukkiri_cut_", ignore_cleanup_errors=True) as tmp:
-            start, duration = _seconds(args.start or "0"), _seconds(args.duration) if args.duration else None
             until = f"+ {args.duration}" if args.duration else "to the end"
             print(f"cutting {args.start or '0'} {until}", file=sys.stderr)
             began = time.monotonic()
@@ -687,6 +689,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     _RAN[0] = True
     extra = {}
     if not gpus and pick() is Device.MPS:
+        if section and original is None:
+            extra["clip"] = section
         extra.update(restart=getattr(args, "restart", False), resume_source=original or src, resume_section=section)
     if getattr(args, "live", None):
         extra["live_dir"] = Path(args.live)
@@ -727,7 +731,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
             pass
     from kukkiri.remaster import face_note
 
-    note = face_note(getattr(r, "face_tracks", None), r.fps, section[0] if section else 0.0)
+    source_offset = r.source_offset if "clip" in extra else 0.0
+    note = face_note(getattr(r, "face_tracks", None), r.fps, source_offset or (section[0] if section else 0.0))
     if note:
         print(note, file=sys.stderr)
     print(f"\ndone: {r.output} ({r.frames_touched} of {r.frames} frames restored, {hms(r.total_s)})", file=sys.stderr)
@@ -740,7 +745,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     if args.previews:
         from kukkiri.preview import make_previews
 
-        make_previews(src, Path(r.output), r, ffmpeg=args.ffmpeg, log=lambda m: print(m, file=sys.stderr))
+        make_previews(src, Path(r.output), r, ffmpeg=args.ffmpeg, src_offset=source_offset,
+                      log=lambda m: print(m, file=sys.stderr))
     return 0
 
 
@@ -1077,6 +1083,7 @@ def main(argv: list[str] | None = None) -> None:
                    "frames; restoring gets slower")
     r.add_argument("--start", help="restore only from this time (seconds, mm:ss or hh:mm:ss); an mp4 starts at the nearest "
                    "keyframe before it, usually a few seconds early")
+    r.add_argument("--exact-section", action="store_true", help=argparse.SUPPRESS)
     r.add_argument("--duration", help="restore only this long (seconds, mm:ss or hh:mm:ss)")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")

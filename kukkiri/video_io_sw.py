@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 
 from kukkiri.errors import FFmpegError, SourceDecodeError, SourceTruncated
-from kukkiri.video_io import FROM_BGR, TO_BGR, frame_rate_mode, packet_times, probe, short_tail, visible_frames
+from kukkiri.video_io import FROM_BGR, TO_BGR, ClipRange, frame_rate_mode, packet_times, probe, short_tail, visible_frames
 from kukkiri.video_io_gpu import GPU_READABLE_PIX_FMTS, VBR_PEAK, SharedFrameStore
 
 
@@ -31,7 +31,8 @@ class FfmpegFrameStore(SharedFrameStore):
 
     def __init__(self, video: Path, batch: int = 8, scale_to: tuple[int, int] | None = None,
                  budget_bytes: int = 6 << 30, min_window: int = 256, stride: int = 1, ffmpeg: str = "ffmpeg",
-                 start: int = 0, end: int | None = None, selection: list[int] | None = None):
+                 start: int = 0, end: int | None = None, selection: list[int] | None = None,
+                 clip: ClipRange | None = None):
         info = probe(video)
         self._videotoolbox = (sys.platform == "darwin" and
                               info.get("pix_fmt") in GPU_READABLE_PIX_FMTS.get(info.get("codec"), ()))
@@ -39,6 +40,11 @@ class FfmpegFrameStore(SharedFrameStore):
         self._src_hw = self.hw = (info["height"], info["width"])
         self._declared = info["nb_frames"]
         self._expected = visible_frames(video, self._declared) or len(packet_times(video))
+        self._seek = 0.0
+        if clip:
+            self._expected = self._declared = clip.stop - clip.first
+            self._seek = max(0.0, info["video_offset"] + clip.offset)
+        self._clip = clip
         self._src_fps = info["fps"] or info.get("avg_fps") or 0.0
         total = self._expected or round(self._src_fps * info["video_duration"])
         self._first, self._end = -(-start // stride) * stride, end
@@ -59,7 +65,10 @@ class FfmpegFrameStore(SharedFrameStore):
         h, w = self._src_hw
         hw = ["-hwaccel", "videotoolbox"] if self._videotoolbox else []
         # A decoder can conceal a corrupt picture and still return the declared count.
-        cmd = [self.ffmpeg, "-loglevel", "error", "-xerror", *hw, "-noautorotate", "-i", str(self.video), "-map", "0:v:0",
+        seek = ["-ss", f"{self._seek:.6f}"] if self._seek else []
+        limit = ["-frames:v", str(self._expected)] if self._clip else []
+        cmd = [self.ffmpeg, "-loglevel", "error", "-xerror", *hw, "-noautorotate", *seek, "-i", str(self.video),
+               "-map", "0:v:0", *limit,
                *frame_rate_mode(self.ffmpeg, "passthrough"), "-vf", TO_BGR, "-f", "rawvideo", "-"]
         err = tempfile.TemporaryFile()
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, bufsize=0)

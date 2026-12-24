@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 from kukkiri import device, limits
-from kukkiri.video_io import ENCODE_MAX_SIDE
+from kukkiri.video_io import ENCODE_MAX_SIDE, ClipRange
 from kukkiri.device import Device
 from kukkiri.errors import Explained, FFmpegError, SourceDecodeError, SourceTruncated
 from kukkiri.timefmt import hms
@@ -95,6 +95,7 @@ class RemasterResult:
     tracks: list[tuple[int, int, float]] = field(default_factory=list)
     face_tracks: list[tuple[int, int]] = field(default_factory=list)
     patch: str = ""
+    source_offset: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -745,7 +746,8 @@ def output_rate(source_fps: float, stride: int, cfg: RemasterConfig) -> float:
     return min(sampled, limit) if limit else sampled
 
 
-def frame_schedule(video: Path, info: dict, cfg: RemasterConfig, original: Path | None = None):
+def frame_schedule(video: Path, info: dict, cfg: RemasterConfig, original: Path | None = None,
+                   *, clip: ClipRange | None = None):
     from kukkiri.video_io import capped_repeats, constant_rate, frame_repeats, packet_times, probe, same_timeline
     from kukkiri.video_io import exceeds_cap, source_timeline, visible_frames
 
@@ -761,6 +763,11 @@ def frame_schedule(video: Path, info: dict, cfg: RemasterConfig, original: Path 
     info = dict(info, nb_frames=count)
 
     timeline = source_timeline(video, info, count)
+    if clip is not None:
+        if timeline is None:
+            raise Explained("Cannot select a frame range without reliable video timing.")
+        timeline = timeline._replace(durations=timeline.durations[clip.first:clip.stop])
+        count = clip.stop - clip.first
     if timeline is None:
         source_fps, stride = stream_rate(info, cfg, video.name, video)
         fps = output_rate(source_fps, stride, cfg)
@@ -1003,6 +1010,7 @@ def _restore_once(
     patch: str | Path | None = None,
     checkpoint=None,
     expected_timing=None,
+    clip: tuple[float, float | None] | None = None,
 ) -> RemasterResult:
     _reset_auto_env()
     from kukkiri.mux import FRAGMENT_S, LiveMuxer, output_comment
@@ -1036,7 +1044,10 @@ def _restore_once(
     input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
     timeline = Path(original) if part and original else src
     src = readable
-    timing, repeats, output_timeline = frame_schedule(src, info, cfg, timeline)
+    selected = ClipRange.from_video(src, info, *clip) if clip else None
+    timing, repeats, output_timeline = frame_schedule(src, info, cfg, timeline, clip=selected)
+    if selected:
+        timing["clip"] = [selected.first, selected.stop, selected.offset]
     if checkpoint:
         checkpoint.check_timing(timing)
     if expected_timing is not None and expected_timing != timing:
@@ -1095,6 +1106,8 @@ def _restore_once(
         patch = _no_patch(patch, "it is restored at a smaller size than its own")
     n_frames = -(-n_frames // stride)
     rng = {"start": frame_range[0], "end": frame_range[1]} if frame_range else {}
+    if selected:
+        rng["clip"] = selected
     # Readers select by absolute source index. Tracking and inference use
     # dense indices, while patch replay needs the original zero-copy slots.
     source_repeats = repeats
@@ -1152,6 +1165,7 @@ def _restore_once(
         src, dst, fps, n_out / fps, job_locked=True, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
         sar=info.get("sar"), size=(frames.hw[1], frames.hw[0]), rotation=info.get("rotation", 0), codec=cfg.codec,
         subtitles=subtitles, comment=output_comment(made_with(cfg, weights_dir)), timeline=output_timeline,
+        audio_offset=selected.offset if selected else 0,
     )
     if not part:
         cleanup.callback(mux.kill)
@@ -1446,4 +1460,5 @@ def _restore_once(
         tracks=tracks,
         face_tracks=faces,
         patch=patch_written,
+        source_offset=info["video_offset"] + selected.offset if selected else 0.0,
     )

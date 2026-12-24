@@ -383,6 +383,46 @@ def test_converted_vfr_schedule_ignores_long_audio(tmp_path, restore, cap):
     assert len(outputs[0]) == (120 if cap else 180)
 
 
+@pytest.mark.parametrize("vfr", [False, True])
+def test_exact_section_inside_gop(tmp_path, restore, monkeypatch, vfr):
+    monkeypatch.setenv("KUKKIRI_KEEP_PART", "1")
+    monkeypatch.setattr(device, "pick", lambda: device.Device.MPS)
+    src, dst = tmp_path / "source.mp4", tmp_path / "out.mp4"
+    filters = "geq=lum='24+2*N':cb=128:cr=128"
+    if vfr:
+        filters += ",select='lt(n,40)+not(mod(n,2))'"
+    delay = 0.4 if vfr else 0.0
+    ffmpeg("-itsoffset", delay, "-f", "lavfi", "-i", "nullsrc=s=128x96:r=25:d=4", "-f", "lavfi", "-i", "sine=d=4:r=48000",
+           "-vf", filters, "-fps_mode", "passthrough", "-c:v", "libx264", "-g", 100, "-sc_threshold", 0,
+           "-bf", 3, "-crf", 10, "-c:a", "aac", src)
+    detector, _ = remaster._load_models()
+    seen = []
+
+    def detect(frames, **kwargs):
+        seen.extend(round((float(f.float().mean()) * 219 / 255 - 8) / 2) for f in frames)
+        return [[] for _ in frames]
+
+    monkeypatch.setattr(detector, "detect_frames", detect)
+    clip = (1.01 + delay, 1.39)
+    result = remaster.remaster(src, dst, tmp_path, config=remaster.RemasterConfig(max_fps=0), clip=clip, resume_section=clip)
+    assert result.source_offset == pytest.approx(1.04 + delay)
+    expected = [i for i in range(26, 60) if not vfr or i < 40 or i % 2 == 0]
+    assert seen == expected
+
+    def audio(path):
+        data = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                                        "-show_entries", "packet=pts_time,data_hash", "-show_data_hash", "sha256",
+                                        "-of", "json", str(path)])
+        return [(float(p["pts_time"]), p["data_hash"]) for p in json.loads(data)["packets"]]
+
+    original = [h for t, h in audio(src) if t >= 1.04 + delay]
+    for path in (partial_path(dst), dst):
+        assert packet_times(path) == pytest.approx([(i - 26) / 25 for i in expected], abs=2e-6)
+        actual = audio(path)
+        assert actual[-1][0] == pytest.approx(1.36, abs=0.05)
+        assert [h for _, h in actual] == original[:len(actual)]
+
+
 @pytest.mark.parametrize("exact", [False, True])
 @pytest.mark.parametrize("start,duration,expected", [
     ("1.01", "2.99", [2, 3]),
@@ -429,3 +469,15 @@ def test_explicit_skip_bypasses_section_check(tmp_path, monkeypatch, exact):
     args = SimpleNamespace(start="1.25", duration="2", exact_section=exact, weights=tmp_path,
                            model="kiyo-v4", skip_check=True, full_frame=False, ffmpeg="ffmpeg")
     assert cli._restore_one(src, dst, args) == 0
+
+
+def test_section_with_no_frames_is_rejected(tmp_path):
+    from kukkiri.video_io import ClipRange
+
+    src = tmp_path / "short.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=128x96:r=25:d=1", "-c:v", "libx264", src)
+    info = probe(src)
+    for start, duration in [(1, None), (0.01, 0.01), (0.5, 0)]:
+        with pytest.raises(FFmpegError, match="no video frames"):
+            ClipRange.from_video(src, info, start, duration)
+    assert ClipRange.from_video(src, info, 0.8, None) == (20, 25, 0.8)
