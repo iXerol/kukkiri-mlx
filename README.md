@@ -72,18 +72,30 @@ and how to start over.
 
 See [macOS releases](packaging/macos/README.md) for the GitHub Actions build, Developer ID signing and notarization.
 
-Use an Apple Silicon Mac with Xcode Command Line Tools, Homebrew Python and
+Use an Apple Silicon Mac with Swift 6 and Xcode Command Line Tools, Homebrew Python and
 Homebrew FFmpeg. Start with a dedicated virtual environment and finish the
-[MLX setup](docs/kiyo-ltx.md#apple-silicon-experimental) above. The builder
-copies the environment's installed packages into the app.
+[MLX setup](docs/kiyo-ltx.md#apple-silicon-experimental) above. The builder produces a small launcher and a separate runtime archive from the installed packages.
 
 ```sh
-python -m pip install 'PySide6-Essentials>=6.8' psutil
+python -m pip install psutil certifi pillow
 python packaging/macos/build.py
 open "dist/Kukkiri MLX.app"
 ```
 
-Drag the app into Applications. Choose **Advanced → Weights folder** to reuse
+Keep the local app and `Kukkiri-Runtime-macOS-arm64.zip` together until the first
+system check or restore. Release builds can also fetch the matching archive from
+GitHub. The app verifies its SHA-256 digest and installs it in
+`~/Library/Application Support/Kukkiri MLX/Runtimes`. Set `KUKKIRI_OFFLINE=1`
+during a local build to embed the runtime.
+
+Under **Settings**, choose a Python environment and a folder containing both FFmpeg
+tools to use your own installation. The app creates an isolated environment in
+`~/Library/Application Support/Kukkiri MLX/Python Environments`, reuses compatible
+packages from the selected environment, and installs missing or incompatible
+dependencies there with pip. Python 3.11 or later and Apple Silicon are required.
+Automatic tool discovery checks the selected Python's bin directory and the standard
+Homebrew locations. Clear both fields to restore automatic setup.
+Choose **Settings → Weights folder** to reuse
 existing weights. Finder launches do not inherit your shell profile.
 The app uses a local ad hoc signature and has not been notarized. Move the
 previous build out of `dist` before rebuilding.
