@@ -1,0 +1,666 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>%@ left</key>
+	<string>剩余 %@</string>
+	<key>%lld of %lld completed</key>
+	<string>已完成 %lld / %lld</string>
+	<key>%lld videos selected</key>
+	<string>已选择 %lld 个视频</string>
+	<key>(none)</key>
+	<string>（无）</string>
+	<key>1.0 suits most videos. If restored areas contain unwanted shapes or details, try 0.7. For kiyo-ltx-v1, a non-default value requires a 1.3 GB adapter download if it is not already present. Versions v1.1 and v1.2 include their adapter in the model weights.</key>
+	<string>1.0 适合大多数视频。如果修复区域出现不需要的形状或细节，请尝试 0.7。kiyo-ltx-v1 使用非默认值时，如果尚无适配器，需要下载 1.3 GB。v1.1 和 v1.2 的模型权重已包含适配器。</string>
+	<key>1.0 suits most videos. If restored areas show shapes or details that do not belong there, set it to 0.7. Any value other than 1.0 downloads a 1.3 GB file once.</key>
+	<string>大多数视频用 1.0 即可。如果修复的区域出现了本不该有的形状或细节，请设为 0.7。选择 1.0 以外的数值会下载一次 1.3 GB 的文件。</string>
+	<key>100% (default)</key>
+	<string>100%（默认）</string>
+	<key>A video is still being restored. Stop it and quit?</key>
+	<string>仍有视频正在修复。要停止并退出吗？</string>
+	<key>Activity Log</key>
+	<string>活动日志</string>
+	<key>Add a folder of videos</key>
+	<string>添加视频文件夹</string>
+	<key>Add a video to start a restore.</key>
+	<string>添加视频以开始修复。</string>
+	<key>Add folder</key>
+	<string>添加文件夹</string>
+	<key>Add to Queue</key>
+	<string>添加到队列</string>
+	<key>Add videos</key>
+	<string>添加视频</string>
+	<key>Add videos or drop them here. Double-click a row to watch it while it is restored, or to open it when done.</key>
+	<string>添加视频或拖放到此处。双击某一行，修复中可观看，完成后即可打开。</string>
+	<key>Advanced</key>
+	<string>高级</string>
+	<key>All (default)</key>
+	<string>全部（默认）</string>
+	<key>All GPUs (each video split across them)</key>
+	<string>所有 GPU（每个视频分到各 GPU 处理）</string>
+	<key>Also saves a small file with only what the restore changed. With the same original video, `kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed. Alpha: the format may still change.</key>
+	<string>同时保存一个只包含修复所改动内容的小文件。只要有同一个原视频，`kukkiri apply` 就能在任何电脑上用它重新生成修复后的视频，无需 GPU。Alpha：格式仍可能变化。</string>
+	<key>Also write a patch file (alpha)</key>
+	<string>同时生成补丁文件（alpha）</string>
+	<key>Also write up to 3 short side-by-side clips (with a kukkiri watermark) of the most restored moments, next to each restored video</key>
+	<string>在每个修复后的视频旁，另存最多 3 段修复最多片段的并排对比短片（带 kukkiri 水印）</string>
+	<key>Areas smaller than this percentage of the picture height use kiyo, and larger areas use kiyo-ltx. Lower values may improve small areas but take longer. The default is 9%.</key>
+	<string>小于画面高度此比例的区域使用 kiyo，较大的区域使用 kiyo-ltx。降低数值可能改善小区域，但耗时更长。默认为 9%。</string>
+	<key>Areas smaller than this share of the picture height are restored by kiyo, larger ones by kiyo-ltx. Lower it if small areas look smeared or change shape from frame to frame; restoring gets slower. 9% suits most videos.</key>
+	<string>小于画面高度这一比例的区域由 kiyo 修复，较大的区域由 kiyo-ltx 修复。如果小区域看起来发糊或每帧形状都在变，请调低此值，修复会变慢。大多数视频用 9% 即可。</string>
+	<key>Automatic</key>
+	<string>自动</string>
+	<key>Automatic installs the runtime on first use. A custom Python environment must already contain PyTorch, MLX and the other dependencies. System and Homebrew Python usually need additional setup. The FFmpeg folder must contain both ffmpeg and ffprobe.</key>
+	<string>自动模式首次使用时会安装运行环境。自定义 Python 环境必须已安装 PyTorch、MLX 和其他依赖。系统及 Homebrew Python 通常需要额外配置。FFmpeg 文件夹须同时包含 ffmpeg 和 ffprobe。</string>
+	<key>Automatic installs the runtime on first use. A selected Python is used to create an app-managed environment. Missing dependencies are installed automatically. The FFmpeg folder must contain both ffmpeg and ffprobe.</key>
+	<string>自动模式首次使用时安装运行环境。选定的 Python 用于创建由应用管理的环境，缺失的依赖会自动安装。FFmpeg 文件夹须同时包含 ffmpeg 和 ffprobe。</string>
+	<key>Automatic installs the runtime on first use. To use your own tools, choose a virtual environment with the model dependencies and a folder containing ffmpeg and ffprobe.</key>
+	<string>选择“自动”会在首次使用时安装运行环境。也可以选择已安装模型依赖包的 Python 虚拟环境，以及包含 ffmpeg 和 ffprobe 的文件夹。</string>
+	<key>Available</key>
+	<string>可用</string>
+	<key>Available when the current restore has ended</key>
+	<string>当前修复结束后可用</string>
+	<key>Before/after previews</key>
+	<string>前后对比预览</string>
+	<key>Browse</key>
+	<string>浏览</string>
+	<key>Cancel</key>
+	<string>取消</string>
+	<key>Cancelled</key>
+	<string>已取消</string>
+	<key>Cannot load the bundled models. See the log.</key>
+	<string>无法加载内置模型。请查看日志。</string>
+	<key>Check again</key>
+	<string>重新检查</string>
+	<key>Check the search and filters.</key>
+	<string>请检查搜索条件和筛选项。</string>
+	<key>Check the system and model files</key>
+	<string>检查系统和模型文件</string>
+	<key>Checking</key>
+	<string>正在检查</string>
+	<key>Checking and installing Python dependencies…</key>
+	<string>正在检查并安装 Python 依赖…</string>
+	<key>Checking the update.</key>
+	<string>正在检查更新。</string>
+	<key>Checking…</key>
+	<string>正在检查…</string>
+	<key>Choose a folder containing model versions or the weights for a single model. Clear the field to use the default cache.</key>
+	<string>选择包含模型版本或单个模型权重的文件夹。清空此字段以使用默认缓存。</string>
+	<key>Choose a player</key>
+	<string>选择播放器</string>
+	<key>Choose a smaller file or spend more space to preserve detail. Same as source uses the source as a guide.</key>
+	<string>可减小文件，或用更多空间保留细节。选择与原视频相同会以源视频为参考。</string>
+	<key>Choose a total memory budget. Kukkiri allows 6 GB for system overhead and reserves space for video frames. MPS and MLX share the remaining Metal budget. Automatic uses the system recommendation.</key>
+	<string>设置内存总预算。Kukkiri 会为系统预留 6 GB，再扣除视频帧所需的空间，剩余的 Metal 预算由 MPS 和 MLX 共用。选择“自动”会采用系统建议值。</string>
+	<key>Choose folder</key>
+	<string>选择文件夹</string>
+	<key>Choose the model that will restore this video.</key>
+	<string>选择用于修复此视频的模型。</string>
+	<key>Choose where to save restored videos. Leave the field blank to save beside each original.</key>
+	<string>选择修复视频的保存位置。留空则保存在各自的源视频旁。</string>
+	<key>Choose…</key>
+	<string>选择…</string>
+	<key>Clear</key>
+	<string>清除</string>
+	<key>Clear Completed</key>
+	<string>清除已完成</string>
+	<key>Clip and Detection</key>
+	<string>片段与检测</string>
+	<key>Close</key>
+	<string>关闭</string>
+	<key>Close Search</key>
+	<string>关闭搜索</string>
+	<key>Close Window</key>
+	<string>关闭窗口</string>
+	<key>Codec</key>
+	<string>编码器</string>
+	<key>Collapsed</key>
+	<string>已折叠</string>
+	<key>Could not open the video. Check the system's default player.</key>
+	<string>无法打开视频，请检查系统默认播放器。</string>
+	<key>Could not prepare the runtime. Check Settings and the log.</key>
+	<string>无法准备运行环境。请检查设置和日志。</string>
+	<key>Could not read the selection. See the log.</key>
+	<string>无法读取所选项目。请查看日志。</string>
+	<key>Cutting section</key>
+	<string>正在截取片段</string>
+	<key>Default Options</key>
+	<string>默认选项</string>
+	<key>Delete</key>
+	<string>删除</string>
+	<key>Delete Profile</key>
+	<string>删除方案</string>
+	<key>Detecting</key>
+	<string>正在检测</string>
+	<key>Detection sensitivity</key>
+	<string>检测灵敏度</string>
+	<key>Discord (unofficial)</key>
+	<string>Discord（非官方）</string>
+	<key>Disk</key>
+	<string>磁盘</string>
+	<key>Disk available</key>
+	<string>磁盘可用空间</string>
+	<key>Do nothing</key>
+	<string>不操作</string>
+	<key>Done</key>
+	<string>完成</string>
+	<key>Download</key>
+	<string>下载</string>
+	<key>Download %@ (%@) to %@?</key>
+	<string>将 %@（%@）下载到 %@？</string>
+	<key>Download the full installer</key>
+	<string>下载完整安装程序</string>
+	<key>Downloading the update</key>
+	<string>正在下载更新</string>
+	<key>Downloading weights</key>
+	<string>正在下载模型</string>
+	<key>Drop videos or folders here</key>
+	<string>将视频或文件夹拖到这里</string>
+	<key>Duration</key>
+	<string>时长</string>
+	<key>Edit</key>
+	<string>编辑</string>
+	<key>Edit Restore</key>
+	<string>编辑修复</string>
+	<key>Edit the restoration settings for this video.</key>
+	<string>编辑此视频的修复设置。</string>
+	<key>Edit…</key>
+	<string>编辑…</string>
+	<key>Elapsed</key>
+	<string>已用时间</string>
+	<key>End time</key>
+	<string>结束时间</string>
+	<key>End time must be later than start time.</key>
+	<string>结束时间必须晚于开始时间。</string>
+	<key>Enter a time in the original video. Frames at or after this time are excluded. Leave blank to restore through the end.</key>
+	<string>输入原片中的时间。从这个时间起的帧不参与修复。留空则修复到片尾。</string>
+	<key>Enter an absolute folder path or leave blank.</key>
+	<string>请输入文件夹的完整路径，或留空。</string>
+	<key>Enter seconds, MM:SS or HH:MM:SS. Restoration starts with the first frame at or after this time.</key>
+	<string>输入秒数、MM:SS 或 HH:MM:SS。从指定时间或之后的第一帧开始修复。</string>
+	<key>Expanded</key>
+	<string>已展开</string>
+	<key>FFmpeg folder</key>
+	<string>FFmpeg 文件夹</string>
+	<key>Failed</key>
+	<string>失败</string>
+	<key>File</key>
+	<string>文件</string>
+	<key>Finding mosaics</key>
+	<string>正在查找马赛克</string>
+	<key>Finishing</key>
+	<string>正在完成</string>
+	<key>Flat</key>
+	<string>平面</string>
+	<key>Free disk space</key>
+	<string>可用磁盘空间</string>
+	<key>From %@ to %@</key>
+	<string>从 %@ 到 %@</string>
+	<key>From %@ to the end</key>
+	<string>从 %@ 到结尾</string>
+	<key>GPU</key>
+	<string>GPU</string>
+	<key>GPU preparation</key>
+	<string>GPU 准备</string>
+	<key>GPU time</key>
+	<string>GPU 时间</string>
+	<key>Graphics card</key>
+	<string>显卡</string>
+	<key>H.264 (plays everywhere)</key>
+	<string>H.264（到处都能播放）</string>
+	<key>H.264 works with more players. HEVC can give similar quality with a smaller file.</key>
+	<string>H.264 兼容更多播放器。HEVC 可在相近画质下减小文件。</string>
+	<key>HEVC (smaller files, needs a newer player)</key>
+	<string>HEVC（文件更小，需要较新的播放器）</string>
+	<key>Help</key>
+	<string>帮助</string>
+	<key>Hide Restore Queue</key>
+	<string>隐藏修复队列</string>
+	<key>High</key>
+	<string>高</string>
+	<key>High (also finds faint or small mosaics)</key>
+	<string>高（也能检测模糊或细小的马赛克）</string>
+	<key>Higher (bigger files)</key>
+	<string>更高（文件更大）</string>
+	<key>Higher quality</key>
+	<string>更高质量</string>
+	<key>How much of the graphics card's time kukkiri takes. At 50%, it pauses as long as it works, so games and other apps stay smooth. Restoring takes longer.</key>
+	<string>kukkiri 占用显卡时间的比例。设为 50% 时，它工作多久就暂停多久，游戏和其他应用保持流畅。修复耗时更长。</string>
+	<key>If playback stops at the current end of the video, click Watch again.</key>
+	<string>如果播放在已写入内容的末尾停止，请再次点击观看。</string>
+	<key>Installing runtime (%@)…</key>
+	<string>正在安装运行环境（%@）…</string>
+	<key>Jump to Latest</key>
+	<string>跳至最新</string>
+	<key>Keep Awake</key>
+	<string>保持唤醒</string>
+	<key>Keep Running</key>
+	<string>继续运行</string>
+	<key>Keep frame rates above 30 fps</key>
+	<string>保持 30 fps 以上的帧率</string>
+	<key>Keep the full frame rate for videos above 30 fps. This makes kiyo-ltx slower.</key>
+	<string>保持 30 fps 以上视频的完整帧率。kiyo-ltx 会变慢。</string>
+	<key>Keep videos over 30 fps at their full frame rate (kiyo-ltx, slower)</key>
+	<string>30 fps 以上的视频保持原帧率（kiyo-ltx，更慢）</string>
+	<key>LTX Restoration</key>
+	<string>LTX 修复</string>
+	<key>LTX strength</key>
+	<string>LTX 强度</string>
+	<key>LTX strength  %@</key>
+	<string>LTX 强度  %@</string>
+	<key>Language</key>
+	<string>语言</string>
+	<key>Later</key>
+	<string>稍后</string>
+	<key>Limit GPU usage to leave time for other apps. Lower values make restoration slower.</key>
+	<string>限制 GPU 使用时间以留给其他应用。数值越低，修复越慢。</string>
+	<key>Limit to 1080p</key>
+	<string>限制为 1080p</string>
+	<key>Limit to 1080p (faster for 4K videos)</key>
+	<string>限制为 1080p（4K 视频更快）</string>
+	<key>Limits on</key>
+	<string>已启用限制</string>
+	<key>Log</key>
+	<string>日志</string>
+	<key>Low</key>
+	<string>低</string>
+	<key>Low (fewer false detections)</key>
+	<string>低（减少误检）</string>
+	<key>Low RAM mode (kiyo-ltx: for PCs with 32 GB of RAM or less, somewhat slower)</key>
+	<string>低内存模式（kiyo-ltx：适用于内存 32 GB 或更少的电脑，稍慢）</string>
+	<key>Memory</key>
+	<string>内存</string>
+	<key>Minimize</key>
+	<string>最小化</string>
+	<key>Minimum area height</key>
+	<string>最小区域高度</string>
+	<key>Minimum area height  %lld%%</key>
+	<string>最小区域高度  %lld%%</string>
+	<key>Model</key>
+	<string>模型</string>
+	<key>Model Weights</key>
+	<string>模型权重</string>
+	<key>Move down</key>
+	<string>下移</string>
+	<key>Move up</key>
+	<string>上移</string>
+	<key>NVIDIA driver</key>
+	<string>NVIDIA 驱动程序</string>
+	<key>No (flat video)</key>
+	<string>否（普通视频）</string>
+	<key>No Matching Videos</key>
+	<string>没有匹配的视频</string>
+	<key>No Videos Yet</key>
+	<string>尚无视频</string>
+	<key>No new supported videos found.</key>
+	<string>未找到新的受支持视频。</string>
+	<key>No patch file for this video: it does not work with a section, VR, Limit to 1080p or all GPUs yet.</key>
+	<string>此视频不生成补丁文件：片段修复、VR、限制为 1080p 或使用全部 GPU 时暂不支持。</string>
+	<key>Normal</key>
+	<string>正常</string>
+	<key>OK</key>
+	<string>确定</string>
+	<key>Open release page</key>
+	<string>打开发布页面</string>
+	<key>Open the activity log to see what happened.</key>
+	<string>打开活动日志查看处理详情。</string>
+	<key>Open with…</key>
+	<string>打开方式…</string>
+	<key>Output and Export</key>
+	<string>输出与导出</string>
+	<key>Output folder</key>
+	<string>输出文件夹</string>
+	<key>Output quality</key>
+	<string>输出质量</string>
+	<key>Patch files require a full-length, non-VR video with 1080p scaling turned off.</key>
+	<string>只有完整修复非 VR 视频且关闭 1080p 缩放时，才能生成补丁文件。</string>
+	<key>Patches are unavailable for sections, VR or 1080p scaling.</key>
+	<string>片段、VR 或 1080p 缩放不支持补丁。</string>
+	<key>Pause</key>
+	<string>暂停</string>
+	<key>Pause the restore to use the PC for something else. Resume carries on where it stopped.</key>
+	<string>暂停修复以便用电脑做别的事。点继续会从停下的地方接着做。</string>
+	<key>Paused</key>
+	<string>已暂停</string>
+	<key>Paused.</key>
+	<string>已暂停。</string>
+	<key>Play</key>
+	<string>播放</string>
+	<key>Play the restored video.</key>
+	<string>播放修复后的视频。</string>
+	<key>Play the video being restored while it is restored</key>
+	<string>在修复过程中播放正在修复的视频</string>
+	<key>Please update: this version has a problem that the update fixes.</key>
+	<string>请更新：此版本有一个问题，更新后即可解决。</string>
+	<key>Preparing</key>
+	<string>正在准备</string>
+	<key>Preparing runtime…</key>
+	<string>正在准备运行环境…</string>
+	<key>Preview</key>
+	<string>预览</string>
+	<key>Preview the restored portion of this video.</key>
+	<string>预览此视频已修复的部分。</string>
+	<key>Process the video even if the initial check finds no mosaics. Mosaic detection still runs during restoration.</key>
+	<string>即使初始检查未发现马赛克，也处理视频。修复过程中仍会检测马赛克。</string>
+	<key>Profile name</key>
+	<string>方案名称</string>
+	<key>Profile name:</key>
+	<string>方案名称：</string>
+	<key>Profiles</key>
+	<string>方案</string>
+	<key>Progress</key>
+	<string>进度</string>
+	<key>Python environment</key>
+	<string>Python 环境</string>
+	<key>Quality</key>
+	<string>质量</string>
+	<key>Queue finished</key>
+	<string>队列已完成</string>
+	<key>Queue finished.</key>
+	<string>队列已完成。</string>
+	<key>Queue finished: going to sleep.</key>
+	<string>队列完成：进入睡眠。</string>
+	<key>Queue finished: shutting down.</key>
+	<string>队列完成：正在关机。</string>
+	<key>Queue finished: stayed on (cancelled).</key>
+	<string>队列完成：已取消，保持开机。</string>
+	<key>Quick update</key>
+	<string>快速更新</string>
+	<key>Quit</key>
+	<string>退出</string>
+	<key>Read more</key>
+	<string>了解更多</string>
+	<key>Recommended Metal working set: %lld GB</key>
+	<string>Metal 建议工作集 %lld GB</string>
+	<key>Remove</key>
+	<string>移除</string>
+	<key>Remove finished videos</key>
+	<string>移除已完成的视频</string>
+	<key>Remove from Queue</key>
+	<string>从队列移除</string>
+	<key>Replace</key>
+	<string>替换</string>
+	<key>Report a fork issue</key>
+	<string>报告此分支的问题</string>
+	<key>Resource Limits</key>
+	<string>资源限制</string>
+	<key>Resource limits are experimental. Restore the defaults if kukkiri runs out of memory.</key>
+	<string>资源限制仍处于实验阶段。如果内存不足，请恢复默认值。</string>
+	<key>Resource use</key>
+	<string>资源占用</string>
+	<key>Restart now</key>
+	<string>立即重新启动</string>
+	<key>Restore Options</key>
+	<string>修复选项</string>
+	<key>Restore Queue</key>
+	<string>修复队列</string>
+	<key>Restore even if a video looks uncensored</key>
+	<string>即使视频看起来没有打码也进行修复</string>
+	<key>Restore only part of this video</key>
+	<string>只修复此视频的一部分</string>
+	<key>Restore only the selected section. The start may move to the preceding keyframe.</key>
+	<string>仅修复选定片段。开始位置可能移至前一个关键帧。</string>
+	<key>Restoring</key>
+	<string>正在修复</string>
+	<key>Restoring with LTX</key>
+	<string>正在使用 LTX 修复</string>
+	<key>Restoring.</key>
+	<string>正在修复。</string>
+	<key>Resume</key>
+	<string>继续</string>
+	<key>Retry</key>
+	<string>重试</string>
+	<key>Same as source</key>
+	<string>与原视频相同</string>
+	<key>Same as the source</key>
+	<string>与原视频相同</string>
+	<key>Save</key>
+	<string>保存</string>
+	<key>Save Changes</key>
+	<string>保存更改</string>
+	<key>Save Log…</key>
+	<string>保存日志…</string>
+	<key>Save Profile…</key>
+	<string>保存方案…</string>
+	<key>Save Restore Options</key>
+	<string>保存修复选项</string>
+	<key>Save as...</key>
+	<string>另存为...</string>
+	<key>Save comparison previews</key>
+	<string>保存对比预览</string>
+	<key>Save log</key>
+	<string>保存日志</string>
+	<key>Save settings profile</key>
+	<string>保存设置方案</string>
+	<key>Save the changes in a patch file. With the original video, kukkiri apply can reconstruct the result without a GPU. The alpha format may change.</key>
+	<string>将更改保存到补丁文件。使用原视频和 kukkiri apply 可在没有 GPU 的情况下重建结果。alpha 格式可能改变。</string>
+	<key>Save up to three short side-by-side clips showing the original and restored video.</key>
+	<string>保存最多三个短片，并排比较原视频与修复结果。</string>
+	<key>Scale down videos larger than 1080p to reduce processing time and memory use.</key>
+	<string>缩小超过 1080p 的视频，减少处理时间和内存占用。</string>
+	<key>Search Filenames</key>
+	<string>搜索文件名</string>
+	<key>Search filenames</key>
+	<string>搜索文件名</string>
+	<key>Section</key>
+	<string>片段</string>
+	<key>Select the environment folder containing bin/python3.</key>
+	<string>选择包含 bin/python3 的环境文件夹。</string>
+	<key>Select the folder containing ffmpeg and ffprobe.</key>
+	<string>选择同时包含 ffmpeg 和 ffprobe 的文件夹。</string>
+	<key>Sensitivity</key>
+	<string>灵敏度</string>
+	<key>Set under Advanced, Resource use</key>
+	<string>在“高级 &gt; 资源占用”中设置</string>
+	<key>Settings</key>
+	<string>设置</string>
+	<key>Settings profile</key>
+	<string>设置方案</string>
+	<key>Settings…</key>
+	<string>设置…</string>
+	<key>Show Log</key>
+	<string>显示日志</string>
+	<key>Show Output in Finder</key>
+	<string>在 Finder 中显示输出</string>
+	<key>Show Restore Queue</key>
+	<string>显示修复队列</string>
+	<key>Show Source in Finder</key>
+	<string>在 Finder 中显示源文件</string>
+	<key>Show completed</key>
+	<string>显示已完成</string>
+	<key>Show completed restores</key>
+	<string>显示已完成的修复</string>
+	<key>Show in folder</key>
+	<string>在文件夹中显示</string>
+	<key>Show or hide the log</key>
+	<string>显示或隐藏日志</string>
+	<key>Show or hide the restore queue</key>
+	<string>显示或隐藏修复队列</string>
+	<key>Shut down</key>
+	<string>关机</string>
+	<key>Side-by-side 180°</key>
+	<string>左右分屏 180°</string>
+	<key>Side-by-side 180° · Fisheye</key>
+	<string>左右分屏 180° · 鱼眼</string>
+	<key>Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)</key>
+	<string>左右并排 180°，鱼眼马赛克（底部的色块弯成扇形）</string>
+	<key>Skip initial mosaic check</key>
+	<string>跳过初始马赛克检查</string>
+	<key>Skip mosaic check</key>
+	<string>跳过马赛克检查</string>
+	<key>Skip this version</key>
+	<string>跳过此版本</string>
+	<key>Skipped</key>
+	<string>已跳过</string>
+	<key>Sleep</key>
+	<string>睡眠</string>
+	<key>Sleep after this queue finishes</key>
+	<string>队列完成后睡眠</string>
+	<key>Smaller file</key>
+	<string>更小文件</string>
+	<key>Smaller files (a little softer)</key>
+	<string>更小的文件（画质略低）</string>
+	<key>Source layout</key>
+	<string>源视频布局</string>
+	<key>Speed</key>
+	<string>速度</string>
+	<key>Start</key>
+	<string>开始</string>
+	<key>Start All</key>
+	<string>全部开始</string>
+	<key>Start time</key>
+	<string>开始时间</string>
+	<key>Starting</key>
+	<string>正在启动</string>
+	<key>Status</key>
+	<string>状态</string>
+	<key>Still being tested. If kukkiri runs out of memory, set these back to their defaults.</key>
+	<string>仍在测试中。如果 kukkiri 内存不足，请将这些设置恢复为默认值。</string>
+	<key>Stop</key>
+	<string>停止</string>
+	<key>Stop and Quit</key>
+	<string>停止并退出</string>
+	<key>Stop processing and quit?</key>
+	<string>停止处理并退出？</string>
+	<key>Stopped</key>
+	<string>已停止</string>
+	<key>Stopped.</key>
+	<string>已停止。</string>
+	<key>Stopping</key>
+	<string>正在停止</string>
+	<key>Support</key>
+	<string>支持</string>
+	<key>System Check</key>
+	<string>系统检查</string>
+	<key>System Default</key>
+	<string>系统默认</string>
+	<key>System check</key>
+	<string>系统检查</string>
+	<key>System-wide GPU utilization</key>
+	<string>整机 GPU 使用率</string>
+	<key>System-wide memory in use, including compressed memory</key>
+	<string>整机已用内存，包含压缩内存</string>
+	<key>The most graphics memory kukkiri aims to use. Lower it to leave room for games or other apps. kiyo-ltx needs at least 8 GB and gets slower with less.</key>
+	<string>kukkiri 最多可使用的显存。调低可为游戏或其他应用留出空间。kiyo-ltx 至少需要 8 GB，越少越慢。</string>
+	<key>The most system memory kukkiri aims to use. Lower it if your PC slows down while restoring. Below 32 GB, kiyo-ltx gets slower.</key>
+	<string>kukkiri 力求不超过的系统内存。修复时电脑变慢请调低。低于 32 GB 时 kiyo-ltx 会变慢。</string>
+	<key>The original kukkiri maintainers do not maintain this fork. For fork support, use kukkiri-mlx Issues.</key>
+	<string>原版 kukkiri 的维护者不负责此分支。有关此分支的问题，请到 kukkiri-mlx Issues 提交。</string>
+	<key>The queue and available checkpoints will be kept.</key>
+	<string>队列和可用的检查点会保留。</string>
+	<key>The selected player is unavailable. Choose another player in Settings.</key>
+	<string>所选播放器不可用，请在设置中选择其他播放器。</string>
+	<key>The update is ready: it is applied the next time kukkiri starts.</key>
+	<string>更新已就绪：下次启动 kukkiri 时生效。</string>
+	<key>This Mac will sleep in %lld seconds.</key>
+	<string>此 Mac 将在 %lld 秒后进入睡眠。</string>
+	<key>Time left</key>
+	<string>剩余时间</string>
+	<key>Times are seconds, mm:ss or hh:mm:ss.</key>
+	<string>时间格式为秒数、mm:ss 或 hh:mm:ss。</string>
+	<key>Total</key>
+	<string>总计</string>
+	<key>Unified memory</key>
+	<string>统一内存</string>
+	<key>Unified memory: %lld GB</key>
+	<string>统一内存 %lld GB</string>
+	<key>Until the end</key>
+	<string>直到结束</string>
+	<key>Update</key>
+	<string>更新</string>
+	<key>Upstream Hugging Face discussions</key>
+	<string>上游 Hugging Face 讨论</string>
+	<key>Upstream kukkiri issues</key>
+	<string>上游 kukkiri 问题</string>
+	<key>Use Flat for regular video. For side-by-side VR, choose the layout that matches the source.</key>
+	<string>普通视频请选择平面。左右分屏 VR 请选择与源视频匹配的布局。</string>
+	<key>Use High to catch faint mosaics. Use Low if the detector flags areas without mosaics.</key>
+	<string>选择高灵敏度可检测不明显的马赛克。如果无马赛克的区域也被标记，请选择低灵敏度。</string>
+	<key>Use an absolute output folder and enter times in seconds or HH:MM:SS. Duration must be positive.</key>
+	<string>使用绝对输出路径，并以秒或 HH:MM:SS 输入时间。时长必须为正数。</string>
+	<key>Use detected path</key>
+	<string>使用检测到的路径</string>
+	<key>Use seconds, MM:SS or HH:MM:SS with up to three decimal places. Minutes and seconds after a colon must be below 60.</key>
+	<string>请输入秒数、MM:SS 或 HH:MM:SS，最多三位小数。冒号后的分、秒须小于 60。</string>
+	<key>Used for queue previews and completed videos. Previews need a player that supports growing MP4 files.</key>
+	<string>用于队列预览和已完成的视频。预览需要支持播放正在写入的 MP4 文件的播放器。</string>
+	<key>VR video</key>
+	<string>VR 视频</string>
+	<key>Video codec</key>
+	<string>视频编码器</string>
+	<key>Video format</key>
+	<string>视频格式</string>
+	<key>Video player</key>
+	<string>视频播放器</string>
+	<key>Videos</key>
+	<string>视频</string>
+	<key>View Log</key>
+	<string>查看日志</string>
+	<key>Waiting</key>
+	<string>等待中</string>
+	<key>Watch</key>
+	<string>观看</string>
+	<key>Watch the video being restored</key>
+	<string>观看正在修复的视频</string>
+	<key>Weights folder</key>
+	<string>模型文件夹</string>
+	<key>What the PC does when every video in the queue is done (not when you press Stop). You get a minute to cancel.</key>
+	<string>队列中所有视频完成后电脑要做的事（按停止时不会执行）。会有一分钟可以取消。</string>
+	<key>Whole video</key>
+	<string>整个视频</string>
+	<key>Window</key>
+	<string>窗口</string>
+	<key>Windows did not start the installer</key>
+	<string>Windows 未能启动安装程序</string>
+	<key>With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.</key>
+	<string>在这块 GPU 上，kiyo-ltx 分步写入视频，所以观看按钮可能要过一会儿才可用。</string>
+	<key>Write patch file (alpha)</key>
+	<string>保存补丁文件（alpha）</string>
+	<key>You have 60 seconds to cancel before sleep.</key>
+	<string>睡眠前有 60 秒可以取消。</string>
+	<key>already uncensored or restored</key>
+	<string>已无码或已修复</string>
+	<key>best quality, needs an 8 GB GPU</key>
+	<string>画质最佳，需要 8 GB 显存的 GPU</string>
+	<key>done</key>
+	<string>已完成</string>
+	<key>downloaded and verified</key>
+	<string>已下载并验证</string>
+	<key>found (downloaded by hand): checked and set up when you start restoring</key>
+	<string>已找到（手动下载）：开始修复时检查并准备</string>
+	<key>from the beginning (e.g. 37:45)</key>
+	<string>从头开始（例如 37:45）</string>
+	<key>kiyo-ltx minimum area size</key>
+	<string>kiyo-ltx 最小区域大小</string>
+	<key>kiyo-ltx on GPUs under 32 GB keeps about 12 GB of the model locked in RAM. With little RAM free, that can slow the whole PC down until the restore stalls. Low RAM mode locks only what fits and leaves the rest movable: safer, but LTX runs somewhat slower. Turn it on if restores slow down or stop on this PC.</key>
+	<string>GPU 显存低于 32 GB 时，kiyo-ltx 会把约 12 GB 的模型锁定在内存中。可用内存不足时，整台电脑会变慢，直到复原停滞。低内存模式只锁定放得下的部分，其余可被移动：更稳妥，但 LTX 会稍慢。如果在这台电脑上复原变慢或停止，请开启。</string>
+	<key>kiyo-ltx only. 1.0 is the model as published; 0.7 to 1.2 is the recommended range. Lower values invent less detail but restore less firmly. Any value other than 1.0 downloads a 1.3 GB file once.</key>
+	<string>仅限 kiyo-ltx。1.0 为发布时的模型，推荐范围为 0.7 至 1.2。数值越低，凭空画出的细节越少，但修复力度也越弱。选择 1.0 以外的数值会下载一次 1.3 GB 的文件。</string>
+	<key>kiyo-ltx strength</key>
+	<string>kiyo-ltx 强度</string>
+	<key>kukkiri-mlx project</key>
+	<string>kukkiri-mlx 项目</string>
+	<key>latest</key>
+	<string>最新</string>
+	<key>next to each input</key>
+	<string>与原视频相同位置</string>
+	<key>no NVIDIA GPU found</key>
+	<string>未找到 NVIDIA 显卡</string>
+	<key>not found</key>
+	<string>未找到</string>
+	<key>not yet: the first restore takes 10 to 20 minutes longer</key>
+	<string>尚未完成：首次修复会多花 10 到 20 分钟</string>
+	<key>nothing to restore</key>
+	<string>没有需要修复的内容</string>
+	<key>runs at full speed, VR included</key>
+	<string>全速运行，包括 VR</string>
+	<key>the download does not match the release (checksum)</key>
+	<string>下载的文件与发布版本不一致（校验和）</string>
+	<key>the release does not list the installer's checksum</key>
+	<string>发布版本未列出安装程序的校验和</string>
+	<key>to the end (e.g. 0:30 for 30 seconds)</key>
+	<string>到结尾（例如 0:30 = 30 秒）</string>
+	<key>whole video</key>
+	<string>整个视频</string>
+</dict>
+</plist>

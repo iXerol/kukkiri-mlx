@@ -1,0 +1,666 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>%@ left</key>
+	<string>%@ 남음</string>
+	<key>%lld of %lld completed</key>
+	<string>%lld / %lld 완료</string>
+	<key>%lld videos selected</key>
+	<string>%lld개 동영상 선택됨</string>
+	<key>(none)</key>
+	<string>(없음)</string>
+	<key>1.0 suits most videos. If restored areas contain unwanted shapes or details, try 0.7. For kiyo-ltx-v1, a non-default value requires a 1.3 GB adapter download if it is not already present. Versions v1.1 and v1.2 include their adapter in the model weights.</key>
+	<string>대부분의 영상에는 1.0이 적합합니다. 원치 않는 모양이나 세부 사항이 나타나면 0.7을 사용해 보세요. kiyo-ltx-v1에서 기본값을 변경하면 어댑터가 없는 경우 1.3 GB 다운로드가 필요합니다. v1.1과 v1.2에는 모델 가중치에 어댑터가 포함됩니다.</string>
+	<key>1.0 suits most videos. If restored areas show shapes or details that do not belong there, set it to 0.7. Any value other than 1.0 downloads a 1.3 GB file once.</key>
+	<string>대부분의 영상에는 1.0이 적합합니다. 복원된 부분에 원래 없던 형태나 디테일이 보이면 0.7로 설정하세요. 1.0이 아닌 값은 1.3 GB 파일을 한 번 다운로드합니다.</string>
+	<key>100% (default)</key>
+	<string>100% (기본값)</string>
+	<key>A video is still being restored. Stop it and quit?</key>
+	<string>아직 동영상을 복원하고 있습니다. 중지하고 종료할까요?</string>
+	<key>Activity Log</key>
+	<string>작업 로그</string>
+	<key>Add a folder of videos</key>
+	<string>동영상 폴더 추가</string>
+	<key>Add a video to start a restore.</key>
+	<string>복원할 동영상을 추가하세요.</string>
+	<key>Add folder</key>
+	<string>폴더 추가</string>
+	<key>Add to Queue</key>
+	<string>대기열에 추가</string>
+	<key>Add videos</key>
+	<string>동영상 추가</string>
+	<key>Add videos or drop them here. Double-click a row to watch it while it is restored, or to open it when done.</key>
+	<string>동영상을 추가하거나 여기로 끌어다 놓으세요. 행을 더블클릭하면 복원 중에는 재생하고, 완료되면 엽니다.</string>
+	<key>Advanced</key>
+	<string>고급</string>
+	<key>All (default)</key>
+	<string>전체 (기본값)</string>
+	<key>All GPUs (each video split across them)</key>
+	<string>모든 GPU (각 동영상을 나누어 처리)</string>
+	<key>Also saves a small file with only what the restore changed. With the same original video, `kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed. Alpha: the format may still change.</key>
+	<string>복원으로 바뀐 부분만 담은 작은 파일도 함께 저장합니다. 같은 원본 동영상이 있으면 `kukkiri apply`가 어떤 컴퓨터에서든 GPU 없이 이 파일로 복원된 동영상을 다시 만듭니다. 알파: 형식이 바뀔 수 있습니다.</string>
+	<key>Also write a patch file (alpha)</key>
+	<string>패치 파일도 저장 (알파)</string>
+	<key>Also write up to 3 short side-by-side clips (with a kukkiri watermark) of the most restored moments, next to each restored video</key>
+	<string>복원된 동영상 옆에, 가장 많이 복원된 장면의 짧은 비교 클립(kukkiri 워터마크 포함)을 최대 3개까지 함께 저장합니다</string>
+	<key>Areas smaller than this percentage of the picture height use kiyo, and larger areas use kiyo-ltx. Lower values may improve small areas but take longer. The default is 9%.</key>
+	<string>화면 높이의 이 비율보다 작은 영역에는 kiyo를, 큰 영역에는 kiyo-ltx를 사용합니다. 값을 낮추면 작은 영역이 개선될 수 있지만 시간이 더 걸립니다. 기본값은 9%입니다.</string>
+	<key>Areas smaller than this share of the picture height are restored by kiyo, larger ones by kiyo-ltx. Lower it if small areas look smeared or change shape from frame to frame; restoring gets slower. 9% suits most videos.</key>
+	<string>화면 높이 대비 이 비율보다 작은 영역은 kiyo로, 큰 영역은 kiyo-ltx로 복원됩니다. 작은 영역이 번져 보이거나 프레임마다 모양이 바뀌면 낮추세요. 복원 속도는 느려집니다. 대부분의 영상에는 9%가 적합합니다.</string>
+	<key>Automatic</key>
+	<string>자동</string>
+	<key>Automatic installs the runtime on first use. A custom Python environment must already contain PyTorch, MLX and the other dependencies. System and Homebrew Python usually need additional setup. The FFmpeg folder must contain both ffmpeg and ffprobe.</key>
+	<string>자동 모드는 처음 사용할 때 런타임을 설치합니다. 사용자 지정 Python 환경에는 PyTorch, MLX 및 기타 종속성이 설치되어 있어야 합니다. 시스템 및 Homebrew Python에는 보통 추가 설정이 필요합니다. FFmpeg 폴더에는 ffmpeg와 ffprobe가 모두 있어야 합니다.</string>
+	<key>Automatic installs the runtime on first use. A selected Python is used to create an app-managed environment. Missing dependencies are installed automatically. The FFmpeg folder must contain both ffmpeg and ffprobe.</key>
+	<string>자동 모드는 처음 사용할 때 런타임을 설치합니다. 선택한 Python으로 앱이 관리하는 환경을 만들고 누락된 종속성을 자동으로 설치합니다. FFmpeg 폴더에는 ffmpeg와 ffprobe가 모두 있어야 합니다.</string>
+	<key>Automatic installs the runtime on first use. To use your own tools, choose a virtual environment with the model dependencies and a folder containing ffmpeg and ffprobe.</key>
+	<string>자동을 선택하면 처음 사용할 때 실행 환경을 설치합니다. 모델 의존성이 설치된 Python 가상 환경과 ffmpeg 및 ffprobe가 있는 폴더를 직접 선택할 수도 있습니다.</string>
+	<key>Available</key>
+	<string>사용 가능</string>
+	<key>Available when the current restore has ended</key>
+	<string>현재 복원이 끝나면 사용할 수 있습니다</string>
+	<key>Before/after previews</key>
+	<string>전후 비교 미리보기</string>
+	<key>Browse</key>
+	<string>찾아보기</string>
+	<key>Cancel</key>
+	<string>취소</string>
+	<key>Cancelled</key>
+	<string>취소됨</string>
+	<key>Cannot load the bundled models. See the log.</key>
+	<string>내장 모델을 불러올 수 없습니다. 로그를 확인하세요.</string>
+	<key>Check again</key>
+	<string>다시 확인</string>
+	<key>Check the search and filters.</key>
+	<string>검색어와 필터를 확인하세요.</string>
+	<key>Check the system and model files</key>
+	<string>시스템과 모델 파일 점검</string>
+	<key>Checking</key>
+	<string>확인 중</string>
+	<key>Checking and installing Python dependencies…</key>
+	<string>Python 종속성을 확인하고 설치하는 중…</string>
+	<key>Checking the update.</key>
+	<string>업데이트 확인 중.</string>
+	<key>Checking…</key>
+	<string>확인 중…</string>
+	<key>Choose a folder containing model versions or the weights for a single model. Clear the field to use the default cache.</key>
+	<string>모델 버전 또는 단일 모델 가중치 폴더를 선택하세요. 기본 캐시를 사용하려면 비워 두세요.</string>
+	<key>Choose a player</key>
+	<string>플레이어 선택</string>
+	<key>Choose a smaller file or spend more space to preserve detail. Same as source uses the source as a guide.</key>
+	<string>파일을 줄이거나 더 많은 공간을 사용해 세부 사항을 보존할 수 있습니다. 원본과 같게를 선택하면 원본을 기준으로 화질을 설정합니다.</string>
+	<key>Choose a total memory budget. Kukkiri allows 6 GB for system overhead and reserves space for video frames. MPS and MLX share the remaining Metal budget. Automatic uses the system recommendation.</key>
+	<string>전체 메모리 예산을 설정합니다. 시스템용 6 GB와 영상 프레임에 필요한 공간을 제외한 Metal 예산을 MPS와 MLX가 공유합니다. 자동으로 설정하면 시스템 권장값을 사용합니다.</string>
+	<key>Choose folder</key>
+	<string>폴더 선택</string>
+	<key>Choose the model that will restore this video.</key>
+	<string>이 동영상을 복원할 모델을 선택하세요.</string>
+	<key>Choose where to save restored videos. Leave the field blank to save beside each original.</key>
+	<string>복원한 동영상을 저장할 폴더를 선택하세요. 비워 두면 각 원본 옆에 저장합니다.</string>
+	<key>Choose…</key>
+	<string>선택…</string>
+	<key>Clear</key>
+	<string>지우기</string>
+	<key>Clear Completed</key>
+	<string>완료 항목 지우기</string>
+	<key>Clip and Detection</key>
+	<string>구간 및 감지</string>
+	<key>Close</key>
+	<string>닫기</string>
+	<key>Close Search</key>
+	<string>검색 닫기</string>
+	<key>Close Window</key>
+	<string>윈도우 닫기</string>
+	<key>Codec</key>
+	<string>코덱</string>
+	<key>Collapsed</key>
+	<string>접힘</string>
+	<key>Could not open the video. Check the system's default player.</key>
+	<string>동영상을 열 수 없습니다. 시스템 기본 플레이어를 확인하세요.</string>
+	<key>Could not prepare the runtime. Check Settings and the log.</key>
+	<string>실행 환경을 준비할 수 없습니다. 설정과 로그를 확인하세요.</string>
+	<key>Could not read the selection. See the log.</key>
+	<string>선택 항목을 읽을 수 없습니다. 로그를 확인하세요.</string>
+	<key>Cutting section</key>
+	<string>구간 자르는 중</string>
+	<key>Default Options</key>
+	<string>기본 옵션</string>
+	<key>Delete</key>
+	<string>삭제</string>
+	<key>Delete Profile</key>
+	<string>프로필 삭제</string>
+	<key>Detecting</key>
+	<string>감지 중</string>
+	<key>Detection sensitivity</key>
+	<string>감지 민감도</string>
+	<key>Discord (unofficial)</key>
+	<string>Discord (비공식)</string>
+	<key>Disk</key>
+	<string>디스크</string>
+	<key>Disk available</key>
+	<string>디스크 사용 가능 공간</string>
+	<key>Do nothing</key>
+	<string>아무것도 안 함</string>
+	<key>Done</key>
+	<string>완료</string>
+	<key>Download</key>
+	<string>다운로드</string>
+	<key>Download %@ (%@) to %@?</key>
+	<string>%@ (%@)을(를) %@에 다운로드할까요?</string>
+	<key>Download the full installer</key>
+	<string>전체 설치 프로그램 다운로드</string>
+	<key>Downloading the update</key>
+	<string>업데이트 다운로드 중</string>
+	<key>Downloading weights</key>
+	<string>모델 다운로드 중</string>
+	<key>Drop videos or folders here</key>
+	<string>동영상이나 폴더를 여기에 놓으세요</string>
+	<key>Duration</key>
+	<string>길이</string>
+	<key>Edit</key>
+	<string>편집</string>
+	<key>Edit Restore</key>
+	<string>복원 편집</string>
+	<key>Edit the restoration settings for this video.</key>
+	<string>이 동영상의 복원 설정을 편집합니다.</string>
+	<key>Edit…</key>
+	<string>편집…</string>
+	<key>Elapsed</key>
+	<string>경과 시간</string>
+	<key>End time</key>
+	<string>종료 시간</string>
+	<key>End time must be later than start time.</key>
+	<string>종료 시간은 시작 시간보다 늦어야 합니다.</string>
+	<key>Enter a time in the original video. Frames at or after this time are excluded. Leave blank to restore through the end.</key>
+	<string>원본 영상의 시각을 입력하세요. 이 시각부터는 프레임을 복원하지 않습니다. 비워 두면 끝까지 복원합니다.</string>
+	<key>Enter an absolute folder path or leave blank.</key>
+	<string>폴더의 절대 경로를 입력하거나 비워 두세요.</string>
+	<key>Enter seconds, MM:SS or HH:MM:SS. Restoration starts with the first frame at or after this time.</key>
+	<string>초, MM:SS 또는 HH:MM:SS로 입력하세요. 지정한 시각부터 첫 프레임을 찾아 복원합니다.</string>
+	<key>Expanded</key>
+	<string>펼쳐짐</string>
+	<key>FFmpeg folder</key>
+	<string>FFmpeg 폴더</string>
+	<key>Failed</key>
+	<string>실패</string>
+	<key>File</key>
+	<string>파일</string>
+	<key>Finding mosaics</key>
+	<string>모자이크 찾는 중</string>
+	<key>Finishing</key>
+	<string>마무리 중</string>
+	<key>Flat</key>
+	<string>평면</string>
+	<key>Free disk space</key>
+	<string>디스크 여유 공간</string>
+	<key>From %@ to %@</key>
+	<string>%@부터 %@까지</string>
+	<key>From %@ to the end</key>
+	<string>%@부터 끝까지</string>
+	<key>GPU</key>
+	<string>GPU</string>
+	<key>GPU preparation</key>
+	<string>GPU 준비</string>
+	<key>GPU time</key>
+	<string>GPU 시간</string>
+	<key>Graphics card</key>
+	<string>그래픽 카드</string>
+	<key>H.264 (plays everywhere)</key>
+	<string>H.264 (어디서나 재생)</string>
+	<key>H.264 works with more players. HEVC can give similar quality with a smaller file.</key>
+	<string>H.264는 더 많은 플레이어에서 재생됩니다. HEVC는 비슷한 화질을 더 작은 파일로 저장할 수 있습니다.</string>
+	<key>HEVC (smaller files, needs a newer player)</key>
+	<string>HEVC (더 작은 파일, 최신 플레이어 필요)</string>
+	<key>Help</key>
+	<string>도움말</string>
+	<key>Hide Restore Queue</key>
+	<string>복원 대기열 숨기기</string>
+	<key>High</key>
+	<string>높음</string>
+	<key>High (also finds faint or small mosaics)</key>
+	<string>높음 (흐리거나 작은 모자이크도 감지)</string>
+	<key>Higher (bigger files)</key>
+	<string>더 높게 (더 큰 파일)</string>
+	<key>Higher quality</key>
+	<string>높은 품질</string>
+	<key>How much of the graphics card's time kukkiri takes. At 50%, it pauses as long as it works, so games and other apps stay smooth. Restoring takes longer.</key>
+	<string>kukkiri가 그래픽 카드 시간을 얼마나 쓰는지 정합니다. 50%이면 작업한 만큼 쉬어서 게임과 다른 앱이 부드럽게 돌아갑니다. 복원은 더 오래 걸립니다.</string>
+	<key>If playback stops at the current end of the video, click Watch again.</key>
+	<string>지금까지 저장된 영상의 끝에서 재생이 멈추면 보기를 다시 누르세요.</string>
+	<key>Installing runtime (%@)…</key>
+	<string>실행 환경 설치 중(%@)…</string>
+	<key>Jump to Latest</key>
+	<string>최신 내용으로 이동</string>
+	<key>Keep Awake</key>
+	<string>켜 두기</string>
+	<key>Keep Running</key>
+	<string>계속 실행</string>
+	<key>Keep frame rates above 30 fps</key>
+	<string>30fps 초과 원본 프레임 속도 유지</string>
+	<key>Keep the full frame rate for videos above 30 fps. This makes kiyo-ltx slower.</key>
+	<string>30fps 초과 동영상의 프레임 속도를 유지합니다. kiyo-ltx가 느려집니다.</string>
+	<key>Keep videos over 30 fps at their full frame rate (kiyo-ltx, slower)</key>
+	<string>30fps를 넘는 동영상을 원래 프레임 속도로 유지 (kiyo-ltx, 더 느림)</string>
+	<key>LTX Restoration</key>
+	<string>LTX 복원</string>
+	<key>LTX strength</key>
+	<string>LTX 강도</string>
+	<key>LTX strength  %@</key>
+	<string>LTX 강도  %@</string>
+	<key>Language</key>
+	<string>언어</string>
+	<key>Later</key>
+	<string>나중에</string>
+	<key>Limit GPU usage to leave time for other apps. Lower values make restoration slower.</key>
+	<string>GPU 사용 시간을 제한하여 다른 앱을 위한 시간을 확보합니다. 값을 낮추면 복원이 느려집니다.</string>
+	<key>Limit to 1080p</key>
+	<string>1080p로 제한</string>
+	<key>Limit to 1080p (faster for 4K videos)</key>
+	<string>1080p로 제한 (4K 동영상이 더 빨라짐)</string>
+	<key>Limits on</key>
+	<string>제한 사용 중</string>
+	<key>Log</key>
+	<string>로그</string>
+	<key>Low</key>
+	<string>낮음</string>
+	<key>Low (fewer false detections)</key>
+	<string>낮음 (오감지 감소)</string>
+	<key>Low RAM mode (kiyo-ltx: for PCs with 32 GB of RAM or less, somewhat slower)</key>
+	<string>저RAM 모드 (kiyo-ltx: RAM 32 GB 이하 PC용, 약간 느림)</string>
+	<key>Memory</key>
+	<string>메모리</string>
+	<key>Minimize</key>
+	<string>최소화</string>
+	<key>Minimum area height</key>
+	<string>최소 영역 높이</string>
+	<key>Minimum area height  %lld%%</key>
+	<string>최소 영역 높이  %lld%%</string>
+	<key>Model</key>
+	<string>모델</string>
+	<key>Model Weights</key>
+	<string>모델 가중치</string>
+	<key>Move down</key>
+	<string>아래로 이동</string>
+	<key>Move up</key>
+	<string>위로 이동</string>
+	<key>NVIDIA driver</key>
+	<string>NVIDIA 드라이버</string>
+	<key>No (flat video)</key>
+	<string>아니요 (일반 영상)</string>
+	<key>No Matching Videos</key>
+	<string>일치하는 동영상 없음</string>
+	<key>No Videos Yet</key>
+	<string>동영상 없음</string>
+	<key>No new supported videos found.</key>
+	<string>새로운 지원 동영상을 찾지 못했습니다.</string>
+	<key>No patch file for this video: it does not work with a section, VR, Limit to 1080p or all GPUs yet.</key>
+	<string>이 동영상은 패치 파일을 만들지 않습니다: 구간 복원, VR, 1080p로 제한, 모든 GPU 사용과는 아직 함께 쓸 수 없습니다.</string>
+	<key>Normal</key>
+	<string>보통</string>
+	<key>OK</key>
+	<string>확인</string>
+	<key>Open release page</key>
+	<string>릴리스 페이지 열기</string>
+	<key>Open the activity log to see what happened.</key>
+	<string>활동 로그에서 작업 결과를 확인합니다.</string>
+	<key>Open with…</key>
+	<string>다음으로 열기…</string>
+	<key>Output and Export</key>
+	<string>출력 및 내보내기</string>
+	<key>Output folder</key>
+	<string>출력 폴더</string>
+	<key>Output quality</key>
+	<string>출력 품질</string>
+	<key>Patch files require a full-length, non-VR video with 1080p scaling turned off.</key>
+	<string>패치 파일은 1080p 크기 제한을 끈 일반 동영상 전체에만 만들 수 있습니다.</string>
+	<key>Patches are unavailable for sections, VR or 1080p scaling.</key>
+	<string>구간, VR 또는 1080p 크기 조정에는 패치를 사용할 수 없습니다.</string>
+	<key>Pause</key>
+	<string>일시정지</string>
+	<key>Pause the restore to use the PC for something else. Resume carries on where it stopped.</key>
+	<string>다른 작업에 PC를 쓰려면 복원을 일시정지하세요. 계속을 누르면 멈춘 곳에서 이어갑니다.</string>
+	<key>Paused</key>
+	<string>일시정지됨</string>
+	<key>Paused.</key>
+	<string>일시정지됨.</string>
+	<key>Play</key>
+	<string>재생</string>
+	<key>Play the restored video.</key>
+	<string>복원한 동영상을 재생합니다.</string>
+	<key>Play the video being restored while it is restored</key>
+	<string>복원 중인 동영상을 복원하는 동안 재생합니다</string>
+	<key>Please update: this version has a problem that the update fixes.</key>
+	<string>업데이트해 주세요. 이 버전에는 업데이트로 해결되는 문제가 있습니다.</string>
+	<key>Preparing</key>
+	<string>준비 중</string>
+	<key>Preparing runtime…</key>
+	<string>실행 환경 준비 중…</string>
+	<key>Preview</key>
+	<string>미리 보기</string>
+	<key>Preview the restored portion of this video.</key>
+	<string>이 동영상에서 복원된 부분을 미리 봅니다.</string>
+	<key>Process the video even if the initial check finds no mosaics. Mosaic detection still runs during restoration.</key>
+	<string>초기 검사에서 모자이크가 발견되지 않아도 영상을 처리합니다. 복원 중에는 모자이크 감지를 계속합니다.</string>
+	<key>Profile name</key>
+	<string>프로필 이름</string>
+	<key>Profile name:</key>
+	<string>프로필 이름:</string>
+	<key>Profiles</key>
+	<string>프로필</string>
+	<key>Progress</key>
+	<string>진행률</string>
+	<key>Python environment</key>
+	<string>Python 환경</string>
+	<key>Quality</key>
+	<string>품질</string>
+	<key>Queue finished</key>
+	<string>대기열 완료</string>
+	<key>Queue finished.</key>
+	<string>대기열 완료.</string>
+	<key>Queue finished: going to sleep.</key>
+	<string>대기열 완료: 절전 모드로 전환합니다.</string>
+	<key>Queue finished: shutting down.</key>
+	<string>대기열 완료: 시스템을 종료합니다.</string>
+	<key>Queue finished: stayed on (cancelled).</key>
+	<string>대기열 완료: 취소되어 켜 둠.</string>
+	<key>Quick update</key>
+	<string>빠른 업데이트</string>
+	<key>Quit</key>
+	<string>종료</string>
+	<key>Read more</key>
+	<string>자세히 보기</string>
+	<key>Recommended Metal working set: %lld GB</key>
+	<string>Metal 권장 작업 세트 %lld GB</string>
+	<key>Remove</key>
+	<string>제거</string>
+	<key>Remove finished videos</key>
+	<string>완료된 영상 제거</string>
+	<key>Remove from Queue</key>
+	<string>대기열에서 제거</string>
+	<key>Replace</key>
+	<string>대치</string>
+	<key>Report a fork issue</key>
+	<string>포크 문제 신고</string>
+	<key>Resource Limits</key>
+	<string>리소스 제한</string>
+	<key>Resource limits are experimental. Restore the defaults if kukkiri runs out of memory.</key>
+	<string>리소스 제한은 실험적입니다. 메모리가 부족하면 기본값으로 되돌리세요.</string>
+	<key>Resource use</key>
+	<string>리소스 사용</string>
+	<key>Restart now</key>
+	<string>지금 다시 시작</string>
+	<key>Restore Options</key>
+	<string>복원 옵션</string>
+	<key>Restore Queue</key>
+	<string>복원 대기열</string>
+	<key>Restore even if a video looks uncensored</key>
+	<string>무수정으로 보이는 동영상도 복원</string>
+	<key>Restore only part of this video</key>
+	<string>이 동영상의 일부만 복원</string>
+	<key>Restore only the selected section. The start may move to the preceding keyframe.</key>
+	<string>선택한 구간만 복원합니다. 시작 위치는 이전 키프레임으로 이동할 수 있습니다.</string>
+	<key>Restoring</key>
+	<string>복원 중</string>
+	<key>Restoring with LTX</key>
+	<string>LTX로 복원 중</string>
+	<key>Restoring.</key>
+	<string>복원 중.</string>
+	<key>Resume</key>
+	<string>계속</string>
+	<key>Retry</key>
+	<string>다시 시도</string>
+	<key>Same as source</key>
+	<string>원본과 같게</string>
+	<key>Same as the source</key>
+	<string>원본과 같게</string>
+	<key>Save</key>
+	<string>저장</string>
+	<key>Save Changes</key>
+	<string>변경 사항 저장</string>
+	<key>Save Log…</key>
+	<string>로그 저장…</string>
+	<key>Save Profile…</key>
+	<string>프로필 저장…</string>
+	<key>Save Restore Options</key>
+	<string>복원 옵션 저장</string>
+	<key>Save as...</key>
+	<string>다른 이름으로 저장...</string>
+	<key>Save comparison previews</key>
+	<string>비교 미리보기 저장</string>
+	<key>Save log</key>
+	<string>로그 저장</string>
+	<key>Save settings profile</key>
+	<string>설정 프로필 저장</string>
+	<key>Save the changes in a patch file. With the original video, kukkiri apply can reconstruct the result without a GPU. The alpha format may change.</key>
+	<string>변경 사항을 패치 파일에 저장합니다. 원본 영상과 kukkiri apply로 GPU 없이 결과를 재구성할 수 있습니다. 알파 형식은 변경될 수 있습니다.</string>
+	<key>Save up to three short side-by-side clips showing the original and restored video.</key>
+	<string>원본과 복원 결과를 나란히 보여 주는 짧은 클립을 최대 3개 저장합니다.</string>
+	<key>Scale down videos larger than 1080p to reduce processing time and memory use.</key>
+	<string>1080p를 초과하는 동영상을 축소해 처리 시간과 메모리 사용량을 줄입니다.</string>
+	<key>Search Filenames</key>
+	<string>파일 이름 검색</string>
+	<key>Search filenames</key>
+	<string>파일 이름 검색</string>
+	<key>Section</key>
+	<string>구간</string>
+	<key>Select the environment folder containing bin/python3.</key>
+	<string>bin/python3이 포함된 환경 폴더를 선택하세요.</string>
+	<key>Select the folder containing ffmpeg and ffprobe.</key>
+	<string>ffmpeg와 ffprobe가 포함된 폴더를 선택하세요.</string>
+	<key>Sensitivity</key>
+	<string>민감도</string>
+	<key>Set under Advanced, Resource use</key>
+	<string>고급 &gt; 리소스 사용에서 설정</string>
+	<key>Settings</key>
+	<string>설정</string>
+	<key>Settings profile</key>
+	<string>설정 프로필</string>
+	<key>Settings…</key>
+	<string>설정…</string>
+	<key>Show Log</key>
+	<string>로그 보기</string>
+	<key>Show Output in Finder</key>
+	<string>Finder에서 결과 보기</string>
+	<key>Show Restore Queue</key>
+	<string>복원 대기열 보기</string>
+	<key>Show Source in Finder</key>
+	<string>Finder에서 원본 보기</string>
+	<key>Show completed</key>
+	<string>완료된 항목 표시</string>
+	<key>Show completed restores</key>
+	<string>완료된 복원 표시</string>
+	<key>Show in folder</key>
+	<string>폴더에서 보기</string>
+	<key>Show or hide the log</key>
+	<string>로그 표시 또는 숨기기</string>
+	<key>Show or hide the restore queue</key>
+	<string>복원 대기열 표시 또는 숨기기</string>
+	<key>Shut down</key>
+	<string>시스템 종료</string>
+	<key>Side-by-side 180°</key>
+	<string>좌우 분할 180°</string>
+	<key>Side-by-side 180° · Fisheye</key>
+	<string>좌우 분할 180° · 어안</string>
+	<key>Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)</key>
+	<string>좌우 분할 180°, 어안 모자이크 (아래쪽에서 블록이 부채꼴로 휘어짐)</string>
+	<key>Skip initial mosaic check</key>
+	<string>초기 모자이크 검사 건너뛰기</string>
+	<key>Skip mosaic check</key>
+	<string>모자이크 검사 건너뛰기</string>
+	<key>Skip this version</key>
+	<string>이 버전 건너뛰기</string>
+	<key>Skipped</key>
+	<string>건너뜀</string>
+	<key>Sleep</key>
+	<string>절전</string>
+	<key>Sleep after this queue finishes</key>
+	<string>대기열 완료 후 잠자기</string>
+	<key>Smaller file</key>
+	<string>작은 파일</string>
+	<key>Smaller files (a little softer)</key>
+	<string>더 작은 파일 (약간 부드러움)</string>
+	<key>Source layout</key>
+	<string>원본 화면 형식</string>
+	<key>Speed</key>
+	<string>속도</string>
+	<key>Start</key>
+	<string>시작</string>
+	<key>Start All</key>
+	<string>모두 시작</string>
+	<key>Start time</key>
+	<string>시작 시간</string>
+	<key>Starting</key>
+	<string>시작 중</string>
+	<key>Status</key>
+	<string>상태</string>
+	<key>Still being tested. If kukkiri runs out of memory, set these back to their defaults.</key>
+	<string>아직 테스트 중입니다. kukkiri의 메모리가 부족해지면 이 설정을 기본값으로 되돌리세요.</string>
+	<key>Stop</key>
+	<string>중지</string>
+	<key>Stop and Quit</key>
+	<string>중지하고 종료</string>
+	<key>Stop processing and quit?</key>
+	<string>작업을 중지하고 종료할까요?</string>
+	<key>Stopped</key>
+	<string>중지됨</string>
+	<key>Stopped.</key>
+	<string>중지됨.</string>
+	<key>Stopping</key>
+	<string>중지 중</string>
+	<key>Support</key>
+	<string>지원</string>
+	<key>System Check</key>
+	<string>시스템 점검</string>
+	<key>System Default</key>
+	<string>시스템 기본값</string>
+	<key>System check</key>
+	<string>시스템 점검</string>
+	<key>System-wide GPU utilization</key>
+	<string>시스템 전체 GPU 사용률</string>
+	<key>System-wide memory in use, including compressed memory</key>
+	<string>압축 메모리를 포함한 시스템 전체 사용 메모리</string>
+	<key>The most graphics memory kukkiri aims to use. Lower it to leave room for games or other apps. kiyo-ltx needs at least 8 GB and gets slower with less.</key>
+	<string>kukkiri가 사용할 수 있는 최대 그래픽 메모리입니다. 게임이나 다른 앱을 위해 여유를 두려면 낮추세요. kiyo-ltx는 최소 8 GB가 필요하며, 적을수록 느려집니다.</string>
+	<key>The most system memory kukkiri aims to use. Lower it if your PC slows down while restoring. Below 32 GB, kiyo-ltx gets slower.</key>
+	<string>kukkiri가 사용하려는 최대 시스템 메모리입니다. 복원 중 PC가 느려지면 낮추세요. 32 GB 미만에서는 kiyo-ltx가 느려집니다.</string>
+	<key>The original kukkiri maintainers do not maintain this fork. For fork support, use kukkiri-mlx Issues.</key>
+	<string>원본 kukkiri 관리자는 이 포크를 관리하지 않습니다. 이 포크에 관한 문의는 kukkiri-mlx 이슈에 남겨 주세요.</string>
+	<key>The queue and available checkpoints will be kept.</key>
+	<string>대기열과 사용 가능한 체크포인트가 유지됩니다.</string>
+	<key>The selected player is unavailable. Choose another player in Settings.</key>
+	<string>선택한 플레이어를 사용할 수 없습니다. 설정에서 다른 플레이어를 선택하세요.</string>
+	<key>The update is ready: it is applied the next time kukkiri starts.</key>
+	<string>업데이트가 준비되었습니다. 다음에 kukkiri를 시작할 때 적용됩니다.</string>
+	<key>This Mac will sleep in %lld seconds.</key>
+	<string>%lld초 후 이 Mac이 잠자기 상태가 됩니다.</string>
+	<key>Time left</key>
+	<string>남은 시간</string>
+	<key>Times are seconds, mm:ss or hh:mm:ss.</key>
+	<string>시간은 초, mm:ss 또는 hh:mm:ss 형식으로 입력하세요.</string>
+	<key>Total</key>
+	<string>전체</string>
+	<key>Unified memory</key>
+	<string>통합 메모리</string>
+	<key>Unified memory: %lld GB</key>
+	<string>통합 메모리 %lld GB</string>
+	<key>Until the end</key>
+	<string>끝까지</string>
+	<key>Update</key>
+	<string>업데이트</string>
+	<key>Upstream Hugging Face discussions</key>
+	<string>업스트림 Hugging Face 토론</string>
+	<key>Upstream kukkiri issues</key>
+	<string>업스트림 kukkiri 이슈</string>
+	<key>Use Flat for regular video. For side-by-side VR, choose the layout that matches the source.</key>
+	<string>일반 동영상에는 평면을 선택하세요. 좌우 분할 VR에는 원본에 맞는 형식을 선택하세요.</string>
+	<key>Use High to catch faint mosaics. Use Low if the detector flags areas without mosaics.</key>
+	<string>희미한 모자이크를 찾으려면 높음으로 설정하세요. 모자이크가 없는 영역까지 감지되면 낮음으로 설정하세요.</string>
+	<key>Use an absolute output folder and enter times in seconds or HH:MM:SS. Duration must be positive.</key>
+	<string>절대 출력 경로를 사용하고 시간을 초 또는 HH:MM:SS로 입력하세요. 길이는 양수여야 합니다.</string>
+	<key>Use detected path</key>
+	<string>감지된 경로 사용</string>
+	<key>Use seconds, MM:SS or HH:MM:SS with up to three decimal places. Minutes and seconds after a colon must be below 60.</key>
+	<string>초, MM:SS 또는 HH:MM:SS로 입력하세요. 소수점 이하 세 자리까지 가능하며 콜론 뒤의 분과 초는 60 미만이어야 합니다.</string>
+	<key>Used for queue previews and completed videos. Previews need a player that supports growing MP4 files.</key>
+	<string>대기열 미리보기와 완료된 동영상에 사용합니다. 미리보기에는 기록 중인 MP4 파일을 지원하는 플레이어가 필요합니다。</string>
+	<key>VR video</key>
+	<string>VR 영상</string>
+	<key>Video codec</key>
+	<string>동영상 코덱</string>
+	<key>Video format</key>
+	<string>비디오 형식</string>
+	<key>Video player</key>
+	<string>동영상 플레이어</string>
+	<key>Videos</key>
+	<string>동영상</string>
+	<key>View Log</key>
+	<string>로그 보기</string>
+	<key>Waiting</key>
+	<string>대기 중</string>
+	<key>Watch</key>
+	<string>시청</string>
+	<key>Watch the video being restored</key>
+	<string>복원 중인 동영상 보기</string>
+	<key>Weights folder</key>
+	<string>모델 파일 폴더</string>
+	<key>What the PC does when every video in the queue is done (not when you press Stop). You get a minute to cancel.</key>
+	<string>대기열의 모든 동영상이 끝나면 PC가 할 일입니다 (중지를 누른 경우는 제외). 1분 안에 취소할 수 있습니다.</string>
+	<key>Whole video</key>
+	<string>전체 동영상</string>
+	<key>Window</key>
+	<string>윈도우</string>
+	<key>Windows did not start the installer</key>
+	<string>Windows가 설치 프로그램을 실행하지 않았습니다</string>
+	<key>With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.</key>
+	<string>이 GPU에서 kiyo-ltx는 동영상을 단계별로 기록하므로 보기 버튼이 켜지기까지 시간이 걸릴 수 있습니다.</string>
+	<key>Write patch file (alpha)</key>
+	<string>패치 파일 저장 (알파)</string>
+	<key>You have 60 seconds to cancel before sleep.</key>
+	<string>절전까지 60초 동안 취소할 수 있습니다.</string>
+	<key>already uncensored or restored</key>
+	<string>이미 무수정이거나 복원됨</string>
+	<key>best quality, needs an 8 GB GPU</key>
+	<string>최고 품질, 8 GB GPU 필요</string>
+	<key>done</key>
+	<string>완료</string>
+	<key>downloaded and verified</key>
+	<string>다운로드 및 확인 완료</string>
+	<key>found (downloaded by hand): checked and set up when you start restoring</key>
+	<string>찾음 (직접 다운로드): 복원을 시작할 때 확인하고 준비합니다</string>
+	<key>from the beginning (e.g. 37:45)</key>
+	<string>처음부터 (예: 37:45)</string>
+	<key>kiyo-ltx minimum area size</key>
+	<string>kiyo-ltx 최소 영역 크기</string>
+	<key>kiyo-ltx on GPUs under 32 GB keeps about 12 GB of the model locked in RAM. With little RAM free, that can slow the whole PC down until the restore stalls. Low RAM mode locks only what fits and leaves the rest movable: safer, but LTX runs somewhat slower. Turn it on if restores slow down or stop on this PC.</key>
+	<string>GPU 메모리가 32 GB 미만이면 kiyo-ltx는 모델 약 12 GB를 RAM에 고정합니다. 여유 RAM이 적으면 PC 전체가 느려져 복원이 멈출 수 있습니다. 저RAM 모드는 들어가는 만큼만 고정하고 나머지는 이동 가능하게 둡니다. 더 안전하지만 LTX가 약간 느려집니다. 이 PC에서 복원이 느려지거나 멈추면 켜세요.</string>
+	<key>kiyo-ltx only. 1.0 is the model as published; 0.7 to 1.2 is the recommended range. Lower values invent less detail but restore less firmly. Any value other than 1.0 downloads a 1.3 GB file once.</key>
+	<string>kiyo-ltx 전용. 1.0은 공개된 모델 그대로이며, 권장 범위는 0.7~1.2입니다. 값이 낮을수록 없는 디테일을 덜 그려 넣지만 복원이 덜 확실합니다. 1.0이 아닌 값은 1.3 GB 파일을 한 번 다운로드합니다.</string>
+	<key>kiyo-ltx strength</key>
+	<string>kiyo-ltx 강도</string>
+	<key>kukkiri-mlx project</key>
+	<string>kukkiri-mlx 프로젝트</string>
+	<key>latest</key>
+	<string>최신</string>
+	<key>next to each input</key>
+	<string>각 원본 파일 옆</string>
+	<key>no NVIDIA GPU found</key>
+	<string>NVIDIA GPU를 찾을 수 없음</string>
+	<key>not found</key>
+	<string>찾을 수 없음</string>
+	<key>not yet: the first restore takes 10 to 20 minutes longer</key>
+	<string>아직 안 됨: 첫 복원은 10~20분 더 걸립니다</string>
+	<key>nothing to restore</key>
+	<string>복원할 부분 없음</string>
+	<key>runs at full speed, VR included</key>
+	<string>VR 포함 최고 속도로 실행</string>
+	<key>the download does not match the release (checksum)</key>
+	<string>다운로드한 파일이 릴리스와 일치하지 않습니다(체크섬)</string>
+	<key>the release does not list the installer's checksum</key>
+	<string>릴리스에 설치 프로그램의 체크섬이 없습니다</string>
+	<key>to the end (e.g. 0:30 for 30 seconds)</key>
+	<string>끝까지 (예: 0:30 = 30초)</string>
+	<key>whole video</key>
+	<string>전체 동영상</string>
+</dict>
+</plist>

@@ -1,0 +1,632 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>%@ left</key>
+	<string>%@ left</string>
+	<key>%lld of %lld completed</key>
+	<string>%lld of %lld completed</string>
+	<key>%lld videos selected</key>
+	<string>%lld videos selected</string>
+	<key>(none)</key>
+	<string>(none)</string>
+	<key>1.0 suits most videos. If restored areas contain unwanted shapes or details, try 0.7. For kiyo-ltx-v1, a non-default value requires a 1.3 GB adapter download if it is not already present. Versions v1.1 and v1.2 include their adapter in the model weights.</key>
+	<string>1.0 suits most videos. If restored areas contain unwanted shapes or details, try 0.7. For kiyo-ltx-v1, a non-default value requires a 1.3 GB adapter download if it is not already present. Versions v1.1 and v1.2 include their adapter in the model weights.</string>
+	<key>1.0 suits most videos. If restored areas show shapes or details that do not belong there, set it to 0.7. Any value other than 1.0 downloads a 1.3 GB file once.</key>
+	<string>1.0 suits most videos. If restored areas show shapes or details that do not belong there, set it to 0.7. Any value other than 1.0 downloads a 1.3 GB file once.</string>
+	<key>100% (default)</key>
+	<string>100% (default)</string>
+	<key>A video is still being restored. Stop it and quit?</key>
+	<string>A video is still being restored. Stop it and quit?</string>
+	<key>Activity Log</key>
+	<string>Activity Log</string>
+	<key>Add a folder of videos</key>
+	<string>Add a folder of videos</string>
+	<key>Add a video to start a restore.</key>
+	<string>Add a video to start a restore.</string>
+	<key>Add folder</key>
+	<string>Add folder</string>
+	<key>Add to Queue</key>
+	<string>Add to Queue</string>
+	<key>Add videos</key>
+	<string>Add videos</string>
+	<key>Add videos or drop them here. Double-click a row to watch it while it is restored, or to open it when done.</key>
+	<string>Add videos or drop them here. Double-click a row to watch it while it is restored, or to open it when done.</string>
+	<key>Advanced</key>
+	<string>Advanced</string>
+	<key>All (default)</key>
+	<string>All (default)</string>
+	<key>All GPUs (each video split across them)</key>
+	<string>All GPUs (each video split across them)</string>
+	<key>Also saves a small file with only what the restore changed. With the same original video, `kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed. Alpha: the format may still change.</key>
+	<string>Also saves a small file with only what the restore changed. With the same original video, `kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed. Alpha: the format may still change.</string>
+	<key>Also write a patch file (alpha)</key>
+	<string>Also write a patch file (alpha)</string>
+	<key>Also write up to 3 short side-by-side clips (with a kukkiri watermark) of the most restored moments, next to each restored video</key>
+	<string>Also write up to 3 short side-by-side clips (with a kukkiri watermark) of the most restored moments, next to each restored video</string>
+	<key>Areas smaller than this percentage of the picture height use kiyo, and larger areas use kiyo-ltx. Lower values may improve small areas but take longer. The default is 9%.</key>
+	<string>Areas smaller than this percentage of the picture height use kiyo, and larger areas use kiyo-ltx. Lower values may improve small areas but take longer. The default is 9%.</string>
+	<key>Areas smaller than this share of the picture height are restored by kiyo, larger ones by kiyo-ltx. Lower it if small areas look smeared or change shape from frame to frame; restoring gets slower. 9% suits most videos.</key>
+	<string>Areas smaller than this share of the picture height are restored by kiyo, larger ones by kiyo-ltx. Lower it if small areas look smeared or change shape from frame to frame; restoring gets slower. 9% suits most videos.</string>
+	<key>Automatic</key>
+	<string>Automatic</string>
+	<key>Automatic installs the runtime on first use. To use your own tools, choose a virtual environment with the model dependencies and a folder containing ffmpeg and ffprobe.</key>
+	<string>Automatic installs the runtime on first use. To use your own tools, choose a virtual environment with the model dependencies and a folder containing ffmpeg and ffprobe.</string>
+	<key>Available when the current restore has ended</key>
+	<string>Available when the current restore has ended</string>
+	<key>Before/after previews</key>
+	<string>Before/after previews</string>
+	<key>Browse</key>
+	<string>Browse</string>
+	<key>Cancel</key>
+	<string>Cancel</string>
+	<key>Cancelled</key>
+	<string>Cancelled</string>
+	<key>Cannot load the bundled models. See the log.</key>
+	<string>Cannot load the bundled models. See the log.</string>
+	<key>Check again</key>
+	<string>Check again</string>
+	<key>Check the search and filters.</key>
+	<string>Check the search and filters.</string>
+	<key>Check the system and model files</key>
+	<string>Check the system and model files</string>
+	<key>Checking</key>
+	<string>Checking</string>
+	<key>Checking the update.</key>
+	<string>Checking the update.</string>
+	<key>Checking…</key>
+	<string>Checking…</string>
+	<key>Choose a folder containing model versions or the weights for a single model. Clear the field to use the default cache.</key>
+	<string>Choose a folder containing model versions or the weights for a single model. Clear the field to use the default cache.</string>
+	<key>Choose a player</key>
+	<string>Choose a player</string>
+	<key>Choose a smaller file or spend more space to preserve detail. Same as source uses the source as a guide.</key>
+	<string>Choose a smaller file or spend more space to preserve detail. Same as source uses the source as a guide.</string>
+	<key>Choose a total memory budget. Kukkiri allows 6 GB for system overhead and reserves space for video frames. MPS and MLX share the remaining Metal budget. Automatic uses the system recommendation.</key>
+	<string>Choose a total memory budget. Kukkiri allows 6 GB for system overhead and reserves space for video frames. MPS and MLX share the remaining Metal budget. Automatic uses the system recommendation.</string>
+	<key>Choose folder</key>
+	<string>Choose folder</string>
+	<key>Choose the model that will restore this video.</key>
+	<string>Choose the model that will restore this video.</string>
+	<key>Choose where to save restored videos. Leave the field blank to save beside each original.</key>
+	<string>Choose where to save restored videos. Leave the field blank to save beside each original.</string>
+	<key>Choose…</key>
+	<string>Choose…</string>
+	<key>Clear</key>
+	<string>Clear</string>
+	<key>Clear Completed</key>
+	<string>Clear Completed</string>
+	<key>Clip and Detection</key>
+	<string>Clip and Detection</string>
+	<key>Close</key>
+	<string>Close</string>
+	<key>Close Search</key>
+	<string>Close Search</string>
+	<key>Close Window</key>
+	<string>Close Window</string>
+	<key>Codec</key>
+	<string>Codec</string>
+	<key>Collapsed</key>
+	<string>Collapsed</string>
+	<key>Could not prepare the runtime. Check Settings and the log.</key>
+	<string>Could not prepare the runtime. Check Settings and the log.</string>
+	<key>Could not read the selection. See the log.</key>
+	<string>Could not read the selection. See the log.</string>
+	<key>Cutting section</key>
+	<string>Cutting section</string>
+	<key>Default Options</key>
+	<string>Default Options</string>
+	<key>Delete</key>
+	<string>Delete</string>
+	<key>Delete Profile</key>
+	<string>Delete Profile</string>
+	<key>Detecting</key>
+	<string>Detecting</string>
+	<key>Detection sensitivity</key>
+	<string>Detection sensitivity</string>
+	<key>Discord (unofficial)</key>
+	<string>Discord (unofficial)</string>
+	<key>Do nothing</key>
+	<string>Do nothing</string>
+	<key>Done</key>
+	<string>Done</string>
+	<key>Download</key>
+	<string>Download</string>
+	<key>Download %@ (%@) to %@?</key>
+	<string>Download %@ (%@) to %@?</string>
+	<key>Download the full installer</key>
+	<string>Download the full installer</string>
+	<key>Downloading the update</key>
+	<string>Downloading the update</string>
+	<key>Downloading weights</key>
+	<string>Downloading weights</string>
+	<key>Drop videos or folders here</key>
+	<string>Drop videos or folders here</string>
+	<key>Duration</key>
+	<string>Duration</string>
+	<key>Edit</key>
+	<string>Edit</string>
+	<key>Edit Restore</key>
+	<string>Edit Restore</string>
+	<key>Edit the restoration settings for this video.</key>
+	<string>Edit the restoration settings for this video.</string>
+	<key>Edit…</key>
+	<string>Edit…</string>
+	<key>Elapsed</key>
+	<string>Elapsed</string>
+	<key>End time</key>
+	<string>End time</string>
+	<key>End time must be later than start time.</key>
+	<string>End time must be later than start time.</string>
+	<key>Enter a time in the original video. Frames at or after this time are excluded. Leave blank to restore through the end.</key>
+	<string>Enter a time in the original video. Frames at or after this time are excluded. Leave blank to restore through the end.</string>
+	<key>Enter an absolute folder path or leave blank.</key>
+	<string>Enter an absolute folder path or leave blank.</string>
+	<key>Enter seconds, MM:SS or HH:MM:SS. Restoration starts with the first frame at or after this time.</key>
+	<string>Enter seconds, MM:SS or HH:MM:SS. Restoration starts with the first frame at or after this time.</string>
+	<key>Expanded</key>
+	<string>Expanded</string>
+	<key>FFmpeg folder</key>
+	<string>FFmpeg folder</string>
+	<key>Failed</key>
+	<string>Failed</string>
+	<key>File</key>
+	<string>File</string>
+	<key>Finding mosaics</key>
+	<string>Finding mosaics</string>
+	<key>Finishing</key>
+	<string>Finishing</string>
+	<key>Flat</key>
+	<string>Flat</string>
+	<key>Free disk space</key>
+	<string>Free disk space</string>
+	<key>From %@ to %@</key>
+	<string>From %@ to %@</string>
+	<key>From %@ to the end</key>
+	<string>From %@ to the end</string>
+	<key>GPU</key>
+	<string>GPU</string>
+	<key>GPU preparation</key>
+	<string>GPU preparation</string>
+	<key>GPU time</key>
+	<string>GPU time</string>
+	<key>Graphics card</key>
+	<string>Graphics card</string>
+	<key>H.264 (plays everywhere)</key>
+	<string>H.264 (plays everywhere)</string>
+	<key>H.264 works with more players. HEVC can give similar quality with a smaller file.</key>
+	<string>H.264 works with more players. HEVC can give similar quality with a smaller file.</string>
+	<key>HEVC (smaller files, needs a newer player)</key>
+	<string>HEVC (smaller files, needs a newer player)</string>
+	<key>Help</key>
+	<string>Help</string>
+	<key>Hide Restore Queue</key>
+	<string>Hide Restore Queue</string>
+	<key>High</key>
+	<string>High</string>
+	<key>High (also finds faint or small mosaics)</key>
+	<string>High (also finds faint or small mosaics)</string>
+	<key>Higher (bigger files)</key>
+	<string>Higher (bigger files)</string>
+	<key>Higher quality</key>
+	<string>Higher quality</string>
+	<key>How much of the graphics card's time kukkiri takes. At 50%, it pauses as long as it works, so games and other apps stay smooth. Restoring takes longer.</key>
+	<string>How much of the graphics card's time kukkiri takes. At 50%, it pauses as long as it works, so games and other apps stay smooth. Restoring takes longer.</string>
+	<key>If playback stops at the current end of the video, click Watch again.</key>
+	<string>If playback stops at the current end of the video, click Watch again.</string>
+	<key>Installing runtime (%@)…</key>
+	<string>Installing runtime (%@)…</string>
+	<key>Jump to Latest</key>
+	<string>Jump to Latest</string>
+	<key>Keep Awake</key>
+	<string>Keep Awake</string>
+	<key>Keep Running</key>
+	<string>Keep Running</string>
+	<key>Keep frame rates above 30 fps</key>
+	<string>Keep frame rates above 30 fps</string>
+	<key>Keep the full frame rate for videos above 30 fps. This makes kiyo-ltx slower.</key>
+	<string>Keep the full frame rate for videos above 30 fps. This makes kiyo-ltx slower.</string>
+	<key>Keep videos over 30 fps at their full frame rate (kiyo-ltx, slower)</key>
+	<string>Keep videos over 30 fps at their full frame rate (kiyo-ltx, slower)</string>
+	<key>LTX Restoration</key>
+	<string>LTX Restoration</string>
+	<key>LTX strength</key>
+	<string>LTX strength</string>
+	<key>LTX strength  %@</key>
+	<string>LTX strength  %@</string>
+	<key>Language</key>
+	<string>Language</string>
+	<key>Later</key>
+	<string>Later</string>
+	<key>Limit GPU usage to leave time for other apps. Lower values make restoration slower.</key>
+	<string>Limit GPU usage to leave time for other apps. Lower values make restoration slower.</string>
+	<key>Limit to 1080p</key>
+	<string>Limit to 1080p</string>
+	<key>Limit to 1080p (faster for 4K videos)</key>
+	<string>Limit to 1080p (faster for 4K videos)</string>
+	<key>Limits on</key>
+	<string>Limits on</string>
+	<key>Log</key>
+	<string>Log</string>
+	<key>Low</key>
+	<string>Low</string>
+	<key>Low (fewer false detections)</key>
+	<string>Low (fewer false detections)</string>
+	<key>Low RAM mode (kiyo-ltx: for PCs with 32 GB of RAM or less, somewhat slower)</key>
+	<string>Low RAM mode (kiyo-ltx: for PCs with 32 GB of RAM or less, somewhat slower)</string>
+	<key>Minimize</key>
+	<string>Minimize</string>
+	<key>Minimum area height</key>
+	<string>Minimum area height</string>
+	<key>Minimum area height  %lld%%</key>
+	<string>Minimum area height  %lld%%</string>
+	<key>Model</key>
+	<string>Model</string>
+	<key>Model Weights</key>
+	<string>Model Weights</string>
+	<key>Move down</key>
+	<string>Move down</string>
+	<key>Move up</key>
+	<string>Move up</string>
+	<key>NVIDIA driver</key>
+	<string>NVIDIA driver</string>
+	<key>No (flat video)</key>
+	<string>No (flat video)</string>
+	<key>No Matching Videos</key>
+	<string>No Matching Videos</string>
+	<key>No Videos Yet</key>
+	<string>No Videos Yet</string>
+	<key>No new supported videos found.</key>
+	<string>No new supported videos found.</string>
+	<key>No patch file for this video: it does not work with a section, VR, Limit to 1080p or all GPUs yet.</key>
+	<string>No patch file for this video: it does not work with a section, VR, Limit to 1080p or all GPUs yet.</string>
+	<key>Normal</key>
+	<string>Normal</string>
+	<key>OK</key>
+	<string>OK</string>
+	<key>Open release page</key>
+	<string>Open release page</string>
+	<key>Open the activity log to see what happened.</key>
+	<string>Open the activity log to see what happened.</string>
+	<key>Open with…</key>
+	<string>Open with…</string>
+	<key>Output and Export</key>
+	<string>Output and Export</string>
+	<key>Output folder</key>
+	<string>Output folder</string>
+	<key>Output quality</key>
+	<string>Output quality</string>
+	<key>Patch files require a full-length, non-VR video with 1080p scaling turned off.</key>
+	<string>Patch files require a full-length, non-VR video with 1080p scaling turned off.</string>
+	<key>Patches are unavailable for sections, VR or 1080p scaling.</key>
+	<string>Patches are unavailable for sections, VR or 1080p scaling.</string>
+	<key>Pause</key>
+	<string>Pause</string>
+	<key>Pause the restore to use the PC for something else. Resume carries on where it stopped.</key>
+	<string>Pause the restore to use the PC for something else. Resume carries on where it stopped.</string>
+	<key>Paused</key>
+	<string>Paused</string>
+	<key>Paused.</key>
+	<string>Paused.</string>
+	<key>Play</key>
+	<string>Play</string>
+	<key>Play the restored video.</key>
+	<string>Play the restored video.</string>
+	<key>Play the video being restored while it is restored</key>
+	<string>Play the video being restored while it is restored</string>
+	<key>Please update: this version has a problem that the update fixes.</key>
+	<string>Please update: this version has a problem that the update fixes.</string>
+	<key>Preparing</key>
+	<string>Preparing</string>
+	<key>Preparing runtime…</key>
+	<string>Preparing runtime…</string>
+	<key>Preview</key>
+	<string>Preview</string>
+	<key>Preview the restored portion of this video.</key>
+	<string>Preview the restored portion of this video.</string>
+	<key>Process the video even if the initial check finds no mosaics. Mosaic detection still runs during restoration.</key>
+	<string>Process the video even if the initial check finds no mosaics. Mosaic detection still runs during restoration.</string>
+	<key>Profile name</key>
+	<string>Profile name</string>
+	<key>Profile name:</key>
+	<string>Profile name:</string>
+	<key>Profiles</key>
+	<string>Profiles</string>
+	<key>Progress</key>
+	<string>Progress</string>
+	<key>Python environment</key>
+	<string>Python environment</string>
+	<key>Quality</key>
+	<string>Quality</string>
+	<key>Queue finished</key>
+	<string>Queue finished</string>
+	<key>Queue finished.</key>
+	<string>Queue finished.</string>
+	<key>Queue finished: going to sleep.</key>
+	<string>Queue finished: going to sleep.</string>
+	<key>Queue finished: shutting down.</key>
+	<string>Queue finished: shutting down.</string>
+	<key>Queue finished: stayed on (cancelled).</key>
+	<string>Queue finished: stayed on (cancelled).</string>
+	<key>Quick update</key>
+	<string>Quick update</string>
+	<key>Quit</key>
+	<string>Quit</string>
+	<key>Read more</key>
+	<string>Read more</string>
+	<key>Recommended Metal working set: %lld GB</key>
+	<string>Recommended Metal working set: %lld GB</string>
+	<key>Remove</key>
+	<string>Remove</string>
+	<key>Remove finished videos</key>
+	<string>Remove finished videos</string>
+	<key>Remove from Queue</key>
+	<string>Remove from Queue</string>
+	<key>Replace</key>
+	<string>Replace</string>
+	<key>Report a fork issue</key>
+	<string>Report a fork issue</string>
+	<key>Resource Limits</key>
+	<string>Resource Limits</string>
+	<key>Resource limits are experimental. Restore the defaults if kukkiri runs out of memory.</key>
+	<string>Resource limits are experimental. Restore the defaults if kukkiri runs out of memory.</string>
+	<key>Resource use</key>
+	<string>Resource use</string>
+	<key>Restart now</key>
+	<string>Restart now</string>
+	<key>Restore Options</key>
+	<string>Restore Options</string>
+	<key>Restore Queue</key>
+	<string>Restore Queue</string>
+	<key>Restore even if a video looks uncensored</key>
+	<string>Restore even if a video looks uncensored</string>
+	<key>Restore only part of this video</key>
+	<string>Restore only part of this video</string>
+	<key>Restore only the selected section. The start may move to the preceding keyframe.</key>
+	<string>Restore only the selected section. The start may move to the preceding keyframe.</string>
+	<key>Restoring</key>
+	<string>Restoring</string>
+	<key>Restoring with LTX</key>
+	<string>Restoring with LTX</string>
+	<key>Restoring.</key>
+	<string>Restoring.</string>
+	<key>Resume</key>
+	<string>Resume</string>
+	<key>Retry</key>
+	<string>Retry</string>
+	<key>Same as source</key>
+	<string>Same as source</string>
+	<key>Same as the source</key>
+	<string>Same as the source</string>
+	<key>Save</key>
+	<string>Save</string>
+	<key>Save Changes</key>
+	<string>Save Changes</string>
+	<key>Save Log…</key>
+	<string>Save Log…</string>
+	<key>Save Profile…</key>
+	<string>Save Profile…</string>
+	<key>Save Restore Options</key>
+	<string>Save Restore Options</string>
+	<key>Save as...</key>
+	<string>Save as...</string>
+	<key>Save comparison previews</key>
+	<string>Save comparison previews</string>
+	<key>Save log</key>
+	<string>Save log</string>
+	<key>Save settings profile</key>
+	<string>Save settings profile</string>
+	<key>Save the changes in a patch file. With the original video, kukkiri apply can reconstruct the result without a GPU. The alpha format may change.</key>
+	<string>Save the changes in a patch file. With the original video, kukkiri apply can reconstruct the result without a GPU. The alpha format may change.</string>
+	<key>Save up to three short side-by-side clips showing the original and restored video.</key>
+	<string>Save up to three short side-by-side clips showing the original and restored video.</string>
+	<key>Scale down videos larger than 1080p to reduce processing time and memory use.</key>
+	<string>Scale down videos larger than 1080p to reduce processing time and memory use.</string>
+	<key>Search Filenames</key>
+	<string>Search Filenames</string>
+	<key>Search filenames</key>
+	<string>Search filenames</string>
+	<key>Section</key>
+	<string>Section</string>
+	<key>Sensitivity</key>
+	<string>Sensitivity</string>
+	<key>Set under Advanced, Resource use</key>
+	<string>Set under Advanced, Resource use</string>
+	<key>Settings</key>
+	<string>Settings</string>
+	<key>Settings profile</key>
+	<string>Settings profile</string>
+	<key>Settings…</key>
+	<string>Settings…</string>
+	<key>Show Log</key>
+	<string>Show Log</string>
+	<key>Show Output in Finder</key>
+	<string>Show Output in Finder</string>
+	<key>Show Restore Queue</key>
+	<string>Show Restore Queue</string>
+	<key>Show Source in Finder</key>
+	<string>Show Source in Finder</string>
+	<key>Show completed</key>
+	<string>Show completed</string>
+	<key>Show completed restores</key>
+	<string>Show completed restores</string>
+	<key>Show in folder</key>
+	<string>Show in folder</string>
+	<key>Show or hide the log</key>
+	<string>Show or hide the log</string>
+	<key>Show or hide the restore queue</key>
+	<string>Show or hide the restore queue</string>
+	<key>Shut down</key>
+	<string>Shut down</string>
+	<key>Side-by-side 180°</key>
+	<string>Side-by-side 180°</string>
+	<key>Side-by-side 180° · Fisheye</key>
+	<string>Side-by-side 180° · Fisheye</string>
+	<key>Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)</key>
+	<string>Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)</string>
+	<key>Skip initial mosaic check</key>
+	<string>Skip initial mosaic check</string>
+	<key>Skip mosaic check</key>
+	<string>Skip mosaic check</string>
+	<key>Skip this version</key>
+	<string>Skip this version</string>
+	<key>Skipped</key>
+	<string>Skipped</string>
+	<key>Sleep</key>
+	<string>Sleep</string>
+	<key>Sleep after this queue finishes</key>
+	<string>Sleep after this queue finishes</string>
+	<key>Smaller file</key>
+	<string>Smaller file</string>
+	<key>Smaller files (a little softer)</key>
+	<string>Smaller files (a little softer)</string>
+	<key>Source layout</key>
+	<string>Source layout</string>
+	<key>Speed</key>
+	<string>Speed</string>
+	<key>Start</key>
+	<string>Start</string>
+	<key>Start All</key>
+	<string>Start All</string>
+	<key>Start time</key>
+	<string>Start time</string>
+	<key>Starting</key>
+	<string>Starting</string>
+	<key>Status</key>
+	<string>Status</string>
+	<key>Still being tested. If kukkiri runs out of memory, set these back to their defaults.</key>
+	<string>Still being tested. If kukkiri runs out of memory, set these back to their defaults.</string>
+	<key>Stop</key>
+	<string>Stop</string>
+	<key>Stop and Quit</key>
+	<string>Stop and Quit</string>
+	<key>Stop processing and quit?</key>
+	<string>Stop processing and quit?</string>
+	<key>Stopped</key>
+	<string>Stopped</string>
+	<key>Stopped.</key>
+	<string>Stopped.</string>
+	<key>Stopping</key>
+	<string>Stopping</string>
+	<key>Support</key>
+	<string>Support</string>
+	<key>System Check</key>
+	<string>System Check</string>
+	<key>System Default</key>
+	<string>System Default</string>
+	<key>System check</key>
+	<string>System check</string>
+	<key>The most graphics memory kukkiri aims to use. Lower it to leave room for games or other apps. kiyo-ltx needs at least 8 GB and gets slower with less.</key>
+	<string>The most graphics memory kukkiri aims to use. Lower it to leave room for games or other apps. kiyo-ltx needs at least 8 GB and gets slower with less.</string>
+	<key>The most system memory kukkiri aims to use. Lower it if your PC slows down while restoring. Below 32 GB, kiyo-ltx gets slower.</key>
+	<string>The most system memory kukkiri aims to use. Lower it if your PC slows down while restoring. Below 32 GB, kiyo-ltx gets slower.</string>
+	<key>The original kukkiri maintainers do not maintain this fork. For fork support, use kukkiri-mlx Issues.</key>
+	<string>The original kukkiri maintainers do not maintain this fork. For fork support, use kukkiri-mlx Issues.</string>
+	<key>The queue and available checkpoints will be kept.</key>
+	<string>The queue and available checkpoints will be kept.</string>
+	<key>The update is ready: it is applied the next time kukkiri starts.</key>
+	<string>The update is ready: it is applied the next time kukkiri starts.</string>
+	<key>This Mac will sleep in %lld seconds.</key>
+	<string>This Mac will sleep in %lld seconds.</string>
+	<key>Time left</key>
+	<string>Time left</string>
+	<key>Times are seconds, mm:ss or hh:mm:ss.</key>
+	<string>Times are seconds, mm:ss or hh:mm:ss.</string>
+	<key>Unified memory</key>
+	<string>Unified memory</string>
+	<key>Unified memory: %lld GB</key>
+	<string>Unified memory: %lld GB</string>
+	<key>Until the end</key>
+	<string>Until the end</string>
+	<key>Update</key>
+	<string>Update</string>
+	<key>Upstream Hugging Face discussions</key>
+	<string>Upstream Hugging Face discussions</string>
+	<key>Upstream kukkiri issues</key>
+	<string>Upstream kukkiri issues</string>
+	<key>Use Flat for regular video. For side-by-side VR, choose the layout that matches the source.</key>
+	<string>Use Flat for regular video. For side-by-side VR, choose the layout that matches the source.</string>
+	<key>Use High to catch faint mosaics. Use Low if the detector flags areas without mosaics.</key>
+	<string>Use High to catch faint mosaics. Use Low if the detector flags areas without mosaics.</string>
+	<key>Use an absolute output folder and enter times in seconds or HH:MM:SS. Duration must be positive.</key>
+	<string>Use an absolute output folder and enter times in seconds or HH:MM:SS. Duration must be positive.</string>
+	<key>Use seconds, MM:SS or HH:MM:SS with up to three decimal places. Minutes and seconds after a colon must be below 60.</key>
+	<string>Use seconds, MM:SS or HH:MM:SS with up to three decimal places. Minutes and seconds after a colon must be below 60.</string>
+	<key>VR video</key>
+	<string>VR video</string>
+	<key>Video codec</key>
+	<string>Video codec</string>
+	<key>Video format</key>
+	<string>Video format</string>
+	<key>Videos</key>
+	<string>Videos</string>
+	<key>View Log</key>
+	<string>View Log</string>
+	<key>Waiting</key>
+	<string>Waiting</string>
+	<key>Watch</key>
+	<string>Watch</string>
+	<key>Watch the video being restored</key>
+	<string>Watch the video being restored</string>
+	<key>Weights folder</key>
+	<string>Weights folder</string>
+	<key>What the PC does when every video in the queue is done (not when you press Stop). You get a minute to cancel.</key>
+	<string>What the PC does when every video in the queue is done (not when you press Stop). You get a minute to cancel.</string>
+	<key>Whole video</key>
+	<string>Whole video</string>
+	<key>Window</key>
+	<string>Window</string>
+	<key>Windows did not start the installer</key>
+	<string>Windows did not start the installer</string>
+	<key>With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.</key>
+	<string>With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.</string>
+	<key>Write patch file (alpha)</key>
+	<string>Write patch file (alpha)</string>
+	<key>You have 60 seconds to cancel before sleep.</key>
+	<string>You have 60 seconds to cancel before sleep.</string>
+	<key>already uncensored or restored</key>
+	<string>already uncensored or restored</string>
+	<key>best quality, needs an 8 GB GPU</key>
+	<string>best quality, needs an 8 GB GPU</string>
+	<key>done</key>
+	<string>done</string>
+	<key>downloaded and verified</key>
+	<string>downloaded and verified</string>
+	<key>found (downloaded by hand): checked and set up when you start restoring</key>
+	<string>found (downloaded by hand): checked and set up when you start restoring</string>
+	<key>from the beginning (e.g. 37:45)</key>
+	<string>from the beginning (e.g. 37:45)</string>
+	<key>kiyo-ltx minimum area size</key>
+	<string>kiyo-ltx minimum area size</string>
+	<key>kiyo-ltx on GPUs under 32 GB keeps about 12 GB of the model locked in RAM. With little RAM free, that can slow the whole PC down until the restore stalls. Low RAM mode locks only what fits and leaves the rest movable: safer, but LTX runs somewhat slower. Turn it on if restores slow down or stop on this PC.</key>
+	<string>kiyo-ltx on GPUs under 32 GB keeps about 12 GB of the model locked in RAM. With little RAM free, that can slow the whole PC down until the restore stalls. Low RAM mode locks only what fits and leaves the rest movable: safer, but LTX runs somewhat slower. Turn it on if restores slow down or stop on this PC.</string>
+	<key>kiyo-ltx only. 1.0 is the model as published; 0.7 to 1.2 is the recommended range. Lower values invent less detail but restore less firmly. Any value other than 1.0 downloads a 1.3 GB file once.</key>
+	<string>kiyo-ltx only. 1.0 is the model as published; 0.7 to 1.2 is the recommended range. Lower values invent less detail but restore less firmly. Any value other than 1.0 downloads a 1.3 GB file once.</string>
+	<key>kiyo-ltx strength</key>
+	<string>kiyo-ltx strength</string>
+	<key>kukkiri-mlx project</key>
+	<string>kukkiri-mlx project</string>
+	<key>latest</key>
+	<string>latest</string>
+	<key>next to each input</key>
+	<string>next to each input</string>
+	<key>no NVIDIA GPU found</key>
+	<string>no NVIDIA GPU found</string>
+	<key>not found</key>
+	<string>not found</string>
+	<key>not yet: the first restore takes 10 to 20 minutes longer</key>
+	<string>not yet: the first restore takes 10 to 20 minutes longer</string>
+	<key>nothing to restore</key>
+	<string>nothing to restore</string>
+	<key>runs at full speed, VR included</key>
+	<string>runs at full speed, VR included</string>
+	<key>the download does not match the release (checksum)</key>
+	<string>the download does not match the release (checksum)</string>
+	<key>the release does not list the installer's checksum</key>
+	<string>the release does not list the installer's checksum</string>
+	<key>to the end (e.g. 0:30 for 30 seconds)</key>
+	<string>to the end (e.g. 0:30 for 30 seconds)</string>
+	<key>whole video</key>
+	<string>whole video</string>
+</dict>
+</plist>
