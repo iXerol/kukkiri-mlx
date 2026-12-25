@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import gc
 import json
 import logging
@@ -25,6 +26,8 @@ LEAD_STRENGTH = 0.85
 
 class Int8Linear(torch.nn.Module):
 
+    ROWS = 16384
+
     def __init__(self, in_features: int, out_features: int, bias: bool) -> None:
         super().__init__()
         self.in_features, self.out_features = in_features, out_features
@@ -37,6 +40,9 @@ class Int8Linear(torch.nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         rows = x.reshape(-1, x.shape[-1])
+        if rows.shape[0] > self.ROWS:
+            y = torch.cat([self.forward(part) for part in rows.split(self.ROWS)])
+            return y.reshape(*x.shape[:-1], self.out_features)
         if rows.shape[0] <= 16:
             y = rows.float() @ (self.weight.float() * self.weight_scale[:, None]).t()
         else:
@@ -49,6 +55,80 @@ class Int8Linear(torch.nn.Module):
         if self.bias is not None:
             y = y + self.bias
         return y.reshape(*x.shape[:-1], self.out_features)
+
+
+class NvFp4Linear(torch.nn.Module):
+
+    MAX = 448.0 * 6.0
+
+    def __init__(self, in_features: int, out_features: int, bias: bool) -> None:
+        super().__init__()
+        self.in_features, self.out_features = in_features, out_features
+        self.register_buffer("weight", torch.empty(out_features, in_features // 2, dtype=torch.uint8))
+        self.register_buffer("weight_block_scale", torch.empty(out_features, in_features // 16, dtype=torch.uint8))
+        self.register_buffer("weight_scale", torch.empty(1, dtype=torch.float32))
+        self.bias = torch.nn.Parameter(torch.empty(out_features, dtype=torch.bfloat16), False) if bias else None
+
+    @classmethod
+    def quantize(cls, full: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        import comfy_kitchen
+
+        scale = full.abs().amax().float().clamp_min(1e-12) / cls.MAX
+        q, blocks = comfy_kitchen.quantize_nvfp4(full, scale)
+        return q, blocks, scale[None]
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        import comfy_kitchen
+
+        rows = x.reshape(-1, x.shape[-1])
+        n = rows.shape[0]
+        if n % 16:
+            rows = torch.nn.functional.pad(rows, (0, 0, 0, -n % 16))
+        q, blocks, scale = self.quantize(rows)
+        y = comfy_kitchen.scaled_mm_nvfp4(q, self.weight, scale[0], self.weight_scale[0], blocks, self.weight_block_scale,
+                                          bias=self.bias, out_dtype=x.dtype)
+        return y[:n].reshape(*x.shape[:-1], self.out_features)
+
+
+NVFP4_LAYERS = ("attn1.to_q", "attn1.to_k", "attn1.to_v", "attn1.to_out.0", "attn2.to_q", "attn2.to_out.0", "ff.net.0.proj", "ff.net.2")
+
+
+def _nvfp4(device: torch.device) -> bool:
+    if os.environ.get("KUKKIRI_LTX_NVFP4") != "1" or device.type != "cuda" or rocm():
+        return False
+    if torch.cuda.get_device_capability(device)[0] not in (10, 12):
+        return False
+    try:
+        import comfy_kitchen
+    except ImportError:
+        return False
+    return all(callable(getattr(comfy_kitchen, f, None)) for f in ("quantize_nvfp4", "scaled_mm_nvfp4"))
+
+
+def _to_nvfp4(state: dict, device: torch.device) -> None:
+    from kukkiri import health
+
+    park = _HostPark()
+    for w in [k for k in state if k.startswith("transformer_blocks.") and k.endswith(".weight")]:
+        name = w.removesuffix(".weight")
+        if not name.endswith(NVFP4_LAYERS) or f"{name}.weight_scale" not in state:
+            continue
+        old = state[w]
+        full = old.to(device, torch.float32) * state[f"{name}.weight_scale"].to(device)[:, None]
+        q, blocks, scale = NvFp4Linear.quantize(full.to(torch.bfloat16))
+        host = old.device.type == "cpu"
+        if old.is_pinned():
+            health.pinned["bytes"] -= old.nbytes
+        del old, state[w], full
+        if host:
+            empty_cache = getattr(torch._C, "_host_emptyCache", None)
+        if empty_cache is not None:
+            empty_cache()
+        for k, t in {w: q, f"{name}.weight_block_scale": blocks, f"{name}.weight_scale": scale}.items():
+            state[k] = park(t.cpu()) if host else t
+    park.release()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
 
 _DTYPES = {"I8": torch.int8, "U8": torch.uint8, "BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32,
@@ -132,7 +212,9 @@ class _HostPark:
 
     def release(self) -> None:
         self.reserve = None
-        torch._C._host_emptyCache()
+        empty_cache = getattr(torch._C, "_host_emptyCache", None)
+        if empty_cache is not None:
+            empty_cache()
 
 
 def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False,
@@ -197,7 +279,9 @@ def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False
         mv = None
         del bufs
         copier.synchronize()
-        torch._C._host_emptyCache()
+        empty_cache = getattr(torch._C, "_host_emptyCache", None)
+        if empty_cache is not None:
+            empty_cache()
     if device.type == "cuda":
         park.release()
     return out
@@ -399,11 +483,15 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
     unmerged: dict = {}
     if adapter is not None:
         _merge_adapter(state, adapter[0], adapter[1], device, unmerged if mapped else None)
+    if not mapped and _nvfp4(device):
+        _to_nvfp4(state, device)
+        logger.info("kiyo-ltx: 4-bit weights (NVFP4)")
     for name, mod in list(model.named_modules()):
         if isinstance(mod, torch.nn.Linear) and f"{name}.weight_scale" in state:
             parent, _, child = name.rpartition(".")
             with torch.device("meta"):
-                q = Int8Linear(mod.in_features, mod.out_features, mod.bias is not None)
+                layer = NvFp4Linear if f"{name}.weight_block_scale" in state else Int8Linear
+                q = layer(mod.in_features, mod.out_features, mod.bias is not None)
             setattr(model.get_submodule(parent), child, q)
     model.load_state_dict(state, strict=True, assign=True)
     for name, (a, b) in unmerged.items():
@@ -512,6 +600,24 @@ def _sliced_attention(module: torch.nn.Module) -> None:
             m.attention_function = sliced(m.attention_function)
 
 
+class _Parked:
+
+    def __init__(self, module: torch.nn.Module, device: torch.device) -> None:
+        park = _HostPark()
+        self.device = device
+        self.tensors = [(t, park(t.data.to("cpu"))) for t in list(module.parameters()) + list(module.buffers())]
+        park.release()
+        self.__exit__()
+
+    def __enter__(self) -> None:
+        for t, cpu in self.tensors:
+            t.data = cpu.to(self.device, non_blocking=True)
+
+    def __exit__(self, *exc) -> None:
+        for t, cpu in self.tensors:
+            t.data = cpu
+
+
 def _kitchen_attention(module: torch.nn.Module) -> bool:
     try:
         import comfy_kitchen
@@ -533,15 +639,30 @@ def _kitchen_attention(module: torch.nn.Module) -> bool:
 
 
 VAE_TILE_FRAMES, VAE_TILE_OVERLAP = 40, 16
+VAE_TILE_FRAMES_WHOLE = 32
 
 
-def _vae_tiles():
+def _vae_tiles(low_memory: bool = False, frames: int = VAE_TILE_FRAMES):
     env = os.environ.get("KUKKIRI_LTX_VAE_TILES")
-    if not (env == "1" if env else rocm()):
+    if not (env == "1" if env else rocm() or low_memory):
         return None
     from ltx_core.tiling import DimensionSizeConfig, TileSizeConfig
 
-    return TileSizeConfig(frames=DimensionSizeConfig(tile_size=VAE_TILE_FRAMES, overlap=VAE_TILE_OVERLAP))
+    return TileSizeConfig(frames=DimensionSizeConfig(tile_size=frames, overlap=VAE_TILE_OVERLAP))
+
+
+def _any_length(compiled, plain):
+
+    def call(sample, *args, **kwargs):
+        if sample.shape[2] == 1:
+            return plain(sample, *args, **kwargs)
+        torch._dynamo.maybe_mark_dynamic(sample, 2)
+        return compiled(sample, *args, **kwargs)
+
+    return call
+
+
+CONVERT_FRAMES = 8
 
 
 def pad_len(n: int) -> int:
@@ -553,7 +674,7 @@ class LtxRestorer:
 
     def __init__(self, weights_dir: str | Path, device: str = "cuda", compile: bool = True,
                  resident_blocks: int | None = None, strength: float = 1.0, adapter: Path | None = None,
-                 map_blocks: bool = False, version: str | None = None) -> None:
+                 map_blocks: bool = False, version: str | None = None, low_memory: bool = False) -> None:
         from ltx_core.model.video_vae.memory_efficient_decode import disable_memory_efficient_decode
         from ltx_pipelines.utils.blocks import ImageConditioner, VideoDecoder
 
@@ -565,7 +686,9 @@ class LtxRestorer:
 
         health.pinned.update(bytes=0, refused="")
         self.weights_dir, self.compiled, self.resident_blocks = weights_dir, compile, resident_blocks
+        self.any_length = False
         self.strength, self.adapter, self.map_blocks, self.version = strength, adapter, map_blocks, version
+        self.low_memory = low_memory
         self.device, self.dtype = torch.device(device), torch.bfloat16
         older = torch.cuda.get_device_capability(self.device)[0] < 8
         self.vae_dtype = torch.float16 if older else self.dtype
@@ -603,9 +726,18 @@ class LtxRestorer:
             if os.environ.get("KUKKIRI_LTX_MATERIALIZE", "1") != "0":
                 _materialize_res_blocks(self.encoder, self.decoder)
             self.encoder = torch.compile(self.encoder)
-            self.decoder.forward = torch.compile(self.decoder.forward)
+            decode = self.decoder.forward
+            self.decoder.forward = torch.compile(decode)
+            self.any_length = self.device.type == "cuda" and not rocm()
+            if self.any_length:
+                self.decoder.forward = _any_length(self.decoder.forward, decode)
+        self.encode = _any_length(self.encoder, self.encoder._orig_mod) if self.any_length else self.encoder
         if resident_blocks is not None and resident_blocks < len(self.model.velocity_model.transformer_blocks):
             _stream_blocks(self.model.velocity_model.transformer_blocks, resident_blocks, self.device)
+        self.encoder_on_gpu = self.decoder_on_gpu = contextlib.nullcontext()
+        if low_memory:
+            self.encoder_on_gpu, self.decoder_on_gpu = _Parked(self.encoder, self.device), _Parked(self.decoder, self.device)
+            torch.cuda.empty_cache()
 
     def warm(self, n_frames: int) -> None:
         self._warming = True
@@ -623,13 +755,16 @@ class LtxRestorer:
 
             logging.getLogger(__name__).warning(f"kiyo-ltx: compiling failed, continuing uncompiled (slower): {failed}")
             torch._dynamo.reset()
-            for k in ("model", "encoder", "decoder", "context"):
+            for k in ("model", "encoder", "encode", "decoder", "context", "encoder_on_gpu", "decoder_on_gpu"):
                 setattr(self, k, None)
             gc.collect()
             torch.cuda.empty_cache()
-            torch._C._host_emptyCache()
+            empty_cache = getattr(torch._C, "_host_emptyCache", None)
+        if empty_cache is not None:
+            empty_cache()
             self.__init__(self.weights_dir, str(self.device), compile=False, resident_blocks=self.resident_blocks,
-                          strength=self.strength, adapter=self.adapter, map_blocks=self.map_blocks, version=self.version)
+                          strength=self.strength, adapter=self.adapter, map_blocks=self.map_blocks, version=self.version,
+                          low_memory=self.low_memory)
             self._warming = True
             self._warm_clips(n_frames)
         torch.cuda.synchronize()
@@ -639,7 +774,8 @@ class LtxRestorer:
         from kukkiri.geometry import LEAD
 
         blank = np.zeros((n_frames, self.canvas, self.canvas, 3), np.uint8)
-        self.restore_canvas(blank)
+        if not self.any_length:
+            self.restore_canvas(blank)
         self.restore_canvas(blank, blank[:LEAD])
 
     def restore_clip(self, tr, sp, cc, lead=None) -> np.ndarray:
@@ -690,16 +826,20 @@ class LtxRestorer:
         m = pad_len(n)
         if m > n:
             x = torch.cat([x, x[-1:].expand(m - n, -1, -1, -1)])
-        video = (x.permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
-        tiles = _vae_tiles() if m > VAE_TILE_FRAMES + 1 else None
-        ref = (self.encoder(video) if tiles is None else self.encoder.tiled_encode(video, tiles)).to(self.dtype)
-        conds = [VideoConditionByReferenceLatent(ref)]
-        if lead is not None:
-            y = lead if isinstance(lead, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(lead))
-            y = (y.to(self.device).flip(-1).permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
-            conds.insert(0, VideoConditionByLatentIndex(self.encoder(y).to(self.dtype), LEAD_STRENGTH, 0))
+        video = torch.cat([(part.float() / 127.5 - 1.0).to(self.vae_dtype) for part in x.split(CONVERT_FRAMES)])
+        del x
+        video = video.permute(3, 0, 1, 2)[None]
+        per_tile = VAE_TILE_FRAMES_WHOLE if self.low_memory and h * w > self.canvas**2 else VAE_TILE_FRAMES
+        tiles = _vae_tiles(self.low_memory, per_tile) if m > per_tile + 1 else None
+        with self.encoder_on_gpu:
+            ref = (self.encode(video) if tiles is None else self.encoder.tiled_encode(video, tiles)).to(self.dtype)
+            conds = [VideoConditionByReferenceLatent(ref)]
+            if lead is not None:
+                y = lead if isinstance(lead, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(lead))
+                y = (y.to(self.device).flip(-1).permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
+                conds.insert(0, VideoConditionByLatentIndex(self.encode(y).to(self.dtype), LEAD_STRENGTH, 0))
         if self.resident_blocks is not None:
-            del video, x
+            del video
             self._drain()
             torch.cuda.empty_cache()
         sf = SpatioTemporalScaleFactors.default()
@@ -728,14 +868,18 @@ class LtxRestorer:
             del state, res, spec
             self._drain()
             torch.cuda.empty_cache()
-        frames = torch.cat(list(self.decoder.decode_video(out.to(self.vae_dtype), tiles, g)))
-        if not torch.isfinite(frames[:n]).all():
-            raise RuntimeError("kiyo-ltx produced invalid values (NaN): please report this with the log")
-        out = (frames[:n].float().clamp(0, 1) * 255 + 0.5).to(torch.uint8).flip(-1)
+        parts = []
+        with self.decoder_on_gpu:
+            for frames in self.decoder.decode_video(out.to(self.vae_dtype), tiles, g):
+                frames = frames[: n - sum(map(len, parts))]
+                if not torch.isfinite(frames).all():
+                    raise RuntimeError("kiyo-ltx produced invalid values (NaN): please report this with the log")
+                parts += [(part.float().clamp(0, 1) * 255 + 0.5).to(torch.uint8) for part in frames.split(CONVERT_FRAMES)]
+        out = torch.cat(parts).flip(-1)
         self._drain()
         out = out.cpu().numpy()
         if self.resident_blocks is not None:
-            del frames
+            del frames, parts
             torch.cuda.empty_cache()
         if not getattr(self, "_warming", False):
             health.ltx_seconds.append(time.time() - t0)

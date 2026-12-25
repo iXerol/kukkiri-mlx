@@ -5,17 +5,23 @@ from kukkiri.geometry import CLIP, LEAD, SEAM, seam_weights
 SIDE = 32
 
 
-def _restore_clip(ltx, clip, lead=None):
+def _pad(x):
     import torch
-    import torch.nn.functional as F
 
-    h, w = clip.shape[1:3]
-    x = F.pad(clip.permute(0, 3, 1, 2).float(), (0, -w % SIDE, 0, -h % SIDE), mode="replicate")
+    h, w = x.shape[1:3]
+    if h % SIDE:
+        x = torch.cat([x, x[:, -1:].expand(-1, -h % SIDE, -1, -1)], 1)
+    if w % SIDE:
+        x = torch.cat([x, x[:, :, -1:].expand(-1, -1, -w % SIDE, -1)], 2)
+    return x
+
+
+def _restore_clip(ltx, clip, lead, hw):
+    import torch
+
+    h, w = hw
     try:
-        if lead is not None:
-            lead = F.pad(lead.permute(0, 3, 1, 2).float(), (0, -w % SIDE, 0, -h % SIDE), mode="replicate")
-            lead = lead.permute(0, 2, 3, 1).to(torch.uint8)
-        out = ltx.restore_canvas(x.permute(0, 2, 3, 1).to(torch.uint8), lead)
+        out = ltx.restore_canvas(clip, None if lead is None else _pad(lead))
     except torch.OutOfMemoryError as e:
         raise MemoryError(f"not enough GPU memory to restore the full frame at {w}x{h}: use a smaller video (or "
                           "--max-1080p above 1080p), or restore without --full-frame") from e
@@ -29,43 +35,46 @@ def restore(frames, ltx, sink, checkpoint=None) -> int:
     start = 0
     resumed = checkpoint.start if checkpoint else 0
 
-    def emit(clip, last: bool):
+    def emit(last: bool):
         nonlocal tail, lead, start
-        sp = list(range(len(clip)))
+        size = min(len(held), CLIP)
+        sp = list(range(size))
         w = seam_weights(sp, tail is not None, not last)
-        n = len(clip) if last else len(clip) - SEAM
-        if start + len(clip) <= resumed:
+        n = size if last else size - SEAM
+        if start + size <= resumed:
+            del held[:n]
             for i in range(n):
                 frames.release(start + i)
             start += n
-            return clip[n:]
-        if checkpoint:
-            def compute():
-                return _restore_clip(ltx, torch.stack(clip), lead)
+            return
+        shape, device = tuple(held[0].shape), held[0].device
+        x = _pad(torch.stack(held[:size])).cpu()
+        del held[:n]
+        for i in range(n):
+            frames.release(start + i)
 
-            raw = checkpoint.restore(0, start, start + len(clip) - 1, tuple(clip[0].shape), compute)
-        else:
-            raw = _restore_clip(ltx, torch.stack(clip), lead)
-        y = torch.from_numpy(raw).to(clip[0].device).float()
-        del raw
-        lead = None if last else (y[n:n + LEAD] + 0.5).clamp(0, 255).to(torch.uint8)
-        y *= torch.tensor([w[i] for i in sp], device=y.device).view(-1, 1, 1, 1)
+        def compute():
+            return _restore_clip(ltx, x, lead, shape[:2])
+
+        raw = checkpoint.restore(0, start, start + size - 1, shape, compute) if checkpoint else compute()
+        y = torch.from_numpy(raw).to(device)
+        lead = None if last else y[n:n + LEAD].clone()
+
+        def weighted(part, idx):
+            return part.float() * torch.tensor([w[i] for i in idx], device=y.device).view(-1, 1, 1, 1)
+
         if tail is not None:
-            y[:SEAM] += tail
-        tail = None if last else y[n:].clone()
-        done = (y[:n] + 0.5).clamp(0, 255).to(torch.uint8)
+            y[:SEAM] = (weighted(y[:SEAM], sp[:SEAM]) + tail + 0.5).clamp(0, 255).to(torch.uint8)
+        tail = None if last else weighted(y[n:], sp[n:])
         for i in range(n):
             if start + i >= resumed:
-                sink(start + i, done[i])
-            frames.release(start + i)
+                sink(start + i, y[i])
         start += n
-        return clip[n:]
 
     for batch in frames.iter_batches():
         held += batch
         while len(held) > CLIP:
-            rest = held[CLIP:]
-            held = emit(held[:CLIP], False) + rest
+            emit(False)
     if held:
-        emit(held, True)
+        emit(True)
     return start

@@ -22,6 +22,7 @@ HASH_BYTES = 8 << 20
 HASH_SAMPLES, HASH_SAMPLE_BYTES = 16, 1 << 20
 ALPHA_MIN = 1 / 255
 GPU_READER, FFMPEG_READER = "gpu", "ffmpeg"
+TAG_MAX, FRAMES_MAX = 1 << 25, 10**8
 
 
 class PatchMismatch(Explained):
@@ -30,6 +31,10 @@ class PatchMismatch(Explained):
 
 def patch_path(dst: Path) -> Path:
     return Path(dst).with_name(Path(dst).stem + SUFFIX)
+
+
+def applied_path(patch: Path) -> Path:
+    return Path(patch).with_name(Path(patch).name.removesuffix(SUFFIX) + ".mp4")
 
 
 def identity(video: Path) -> dict:
@@ -128,16 +133,40 @@ def _ffmetadata(tags: dict[str, str]) -> str:
     return ";FFMETADATA1\n" + "".join(f"{k}={esc(v)}\n" for k, v in tags.items())
 
 
+NVDEC_MATRIX = {"smpte170m": "bt601", "bt470bg": "bt601", "fcc": "fcc", "smpte240m": "smpte240m", "bt2020nc": "bt2020",
+                "bt2020c": "bt2020"}
+
+
+def nvdec_matrix(video: Path) -> str:
+    proc = subprocess.run([tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "stream=color_space,width,height", "-of", "json", str(video)],
+                          capture_output=True, encoding="utf-8", errors="replace")
+    try:
+        st = json.loads(proc.stdout)["streams"][0]
+        tag, w, h = st.get("color_space", "unknown"), int(st["width"]), int(st["height"])
+    except (ValueError, LookupError, TypeError):
+        import logging
+
+        logging.getLogger(__name__).warning(f"{Path(video).name}: colour matrix unknown, the patch assumes BT.601")
+        return "bt601"
+    if tag in NVDEC_MATRIX:
+        return NVDEC_MATRIX[tag]
+    if tag in ("unknown", "", "reserved", "unspecified"):
+        return "bt601" if w <= 720 and h <= 576 else "bt709"
+    return "bt709"
+
+
 class PatchWriter:
 
-    def __init__(self, path: Path, width: int, height: int, fps: float, meta: dict, ffmpeg: str = "ffmpeg"):
-        from kukkiri.video_io import FROM_BGR
+    def __init__(self, path: Path, width: int, height: int, fps: float, meta: dict, ffmpeg: str = "ffmpeg",
+                 matrix: str = "bt601"):
+        from kukkiri.video_io import from_bgr
 
         self.path, self.hw, self.meta, self.ffmpeg = Path(path), (height, width), meta, ffmpeg
         self._part = self.path.with_name(self.path.name + ".part")
         self._coded = self.path.with_name(self.path.name + ".coded.part")
         small = f"{-(-width // MASK_SCALE)}:{-(-height // MASK_SCALE)}"
-        graph = (f"[0:v]split[c][a];[c]{FROM_BGR}[v];"
+        graph = (f"[0:v]split[c][a];[c]{from_bgr(matrix)}[v];"
                  f"[a]alphaextract,scale={small}:flags=area,format=gray[m]")
         x264 = ["libx264", "-preset", PRESET, "-bf", "0"]
         cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{width}x{height}", "-r",
@@ -237,12 +266,20 @@ def read_patch(patch: Path) -> tuple[dict, int]:
     try:
         j = json.loads(proc.stdout)
         tags = {k.upper(): v for k, v in j["format"].get("tags", {}).items()}
+        if len(tags[PATCH_TAG]) > TAG_MAX:
+            raise ValueError(TAG_MAX)
         meta = json.loads(tags[PATCH_TAG])
         if meta["format"] != FORMAT:
             raise KeyError(FORMAT)
         n = int(j["streams"][0]["nb_read_packets"])
         version = int(meta["version"])
         float(meta["fps"]), int(meta["frames"]), int(meta["source"]["size"]), str(meta["source"]["sha256"])
+        if version <= VERSION:
+            runs = [(int(k), int(r)) for k, r in meta.get("repeats") or []]
+            if min((min(run) for run in runs), default=0) < 0 or sum(k for k, _ in runs) > FRAMES_MAX:
+                raise ValueError(FRAMES_MAX)
+            if not 0 < int(meta.get("stride", 1)) <= FRAMES_MAX:
+                raise ValueError(FRAMES_MAX)
     except (ValueError, LookupError, TypeError):
         raise PatchMismatch(f"{Path(patch).name} is not a kukkiri patch file") from None
     if version > VERSION:
@@ -268,8 +305,7 @@ APPLY_QP = 16
 def apply(original: Path, patch: Path, dst: Path, ffmpeg: str = "ffmpeg", subtitles: Path | None = None,
           progress=None) -> int:
     from kukkiri.mux import LiveMuxer, output_comment
-    from kukkiri.video_io import frame_rate_mode, probe, visible_frames
-    from kukkiri.video_io_sw import check_decode, encoder_args
+    from kukkiri.video_io import check_decode, encoder_args, frame_rate_mode, probe, visible_frames
 
     original, patch, dst = Path(original), Path(patch), Path(dst)
     meta, n_out = read_patch(patch)

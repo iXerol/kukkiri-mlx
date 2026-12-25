@@ -32,3 +32,29 @@ other than the published one) is used instead, whichever detector is picked, and
 With `v1` picked, `kukkiri download-weights` replaces such a file with the published one, as it always has.
 
 The MLX components and model weights are downloaded on first use and cached in the weights folder.
+
+TensorRT engines are built into the same folder on the first run, which takes a few minutes and is cached afterwards.
+
+## Custom models
+
+A custom model is a folder with a detector and / or a kiyo-ltx LoRA you trained yourself or got from someone else. Pick
+**+ Custom…** at the end of the app's model list and choose the folder (the ✕ next to the list removes the entry again,
+not the folder), or give the folder as the model on the command line:
+
+```
+kukkiri restore input.mp4 --model path/to/my-model
+```
+
+The folder holds one or both of these; anything else in it is ignored:
+
+- `detector.pth`, an RF-DETR seg-medium training output, or `detector.safetensors` with its `detector.json` (the
+  settings it was trained with). It finds the mosaics instead of the restore detector. With a detector alone, the
+  restore uses the model the app starts on: kiyo-ltx where the GPU has room for it, else kiyo-v4.
+- one LoRA for kiyo-ltx, a `.safetensors` file under any name ([what it has to be](kiyo-ltx.md#your-own-lora)). The
+  restore then uses the newest kiyo-ltx.
+
+The files are checked when the folder is added or used, and a file that does not fit is refused with the reason.
+Nothing in the folder is run, and nothing is written into it: the TensorRT engine of a custom detector is built into
+`custom/` next to the version folders, and built again when the file changes (on Windows a custom detector runs
+without TensorRT, a little slower). The log, the restored video's `comment` tag and patch files name custom files by
+file name and the first 8 digits of their SHA-256, never by folder.

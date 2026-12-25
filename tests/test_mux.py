@@ -583,3 +583,14 @@ def test_another_output_cannot_clear_an_active_live_directory(tmp_path):
         assert (live / "index.m3u8").exists()
     finally:
         first.kill()
+
+
+def test_variable_timing_requires_pyav(tmp_path, monkeypatch):
+    from kukkiri import mux
+
+    monkeypatch.setattr(mux, "_has_av", lambda: False)
+    dst = tmp_path / "out.mp4"
+    dst.write_bytes(b"existing output")
+    with pytest.raises(RuntimeError, match="PyAV is required"):
+        mux.LiveMuxer(tmp_path / "src.mp4", dst, 25, 1, timeline=mux.FrameTimeline(1000, (40, 80)))
+    assert dst.read_bytes() == b"existing output"
