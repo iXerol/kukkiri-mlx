@@ -402,7 +402,7 @@ def test_add_mosaic_command_keeps_subtitles(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(detector, "CensorDetector", lambda *args, **kwargs: OneBox())
     monkeypatch.setattr(health, "start_log_file", lambda command: None)
     monkeypatch.setattr(limits, "apply", lambda: None)
-    monkeypatch.setattr(weights, "missing", lambda *args: [])
+    monkeypatch.setattr(weights, "missing", lambda *args, **kwargs: [])
     monkeypatch.setattr(weights, "detector_checkpoint", lambda path: path)
     with pytest.raises(SystemExit) as done:
         cli.main(["add-mosaic", str(source), "--weights", str(tmp_path)])

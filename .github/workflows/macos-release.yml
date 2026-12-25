@@ -23,7 +23,10 @@ jobs:
           test "$(uname -m)" = arm64
           brew install python@3.13 ffmpeg
           "$(brew --prefix python@3.13)/bin/python3.13" -m venv .venv
-          .venv/bin/python -m pip install '.[mlx]' 'PySide6-Essentials>=6.8' psutil pytest boto3 'PyJWT[crypto]'
+          .venv/bin/python -m pip install '.[mlx,ltx]' 'PySide6-Essentials>=6.8' psutil pytest boto3 'PyJWT[crypto]'
+          LTX=https://github.com/Lightricks/LTX-2/archive/f0f2f8607189c78a72420b2b63cb1975b5eca179.zip
+          .venv/bin/python -m pip install --no-deps torchaudio==2.11.0 cloudpickle \
+            "ltx-core @ $LTX#subdirectory=packages/ltx-core" "ltx-pipelines @ $LTX#subdirectory=packages/ltx-pipelines"
           gh api repos/xocialize/ltx-2-mlx/tarball/c952c8f601e4fc5371d91b609ef5e0d85ba23751 > "$RUNNER_TEMP/core.tar.gz"
           mkdir "$RUNNER_TEMP/core"
           tar -xzf "$RUNNER_TEMP/core.tar.gz" -C "$RUNNER_TEMP/core" --strip-components=1
@@ -46,7 +49,7 @@ jobs:
             tests/test_restore_integrity.py::test_initial_check_only_sees_keyframes_in_requested_section
             tests/test_restore_integrity.py::test_explicit_skip_bypasses_section_check
             tests/test_{when_done,update_check,queue_order,weights_folder,profiles,setup_options}.py
-            tests/test_{apple_backend,ltx_mlx,ltx_shared_base,limits_budget,vr,sw_video,weights_root}.py
+            tests/test_{apple_backend,mac_ltx_gate,ltx_mlx,ltx_shared_base,limits_budget,vr,sw_video,weights_root}.py
             tests/test_mux.py::test_mac_mux_worker_can_report_large_errors_before_reading_input
             tests/test_failures.py::test_health_lines_are_never_read_as_progress
             tests/test_amd.py::test_the_apps_amd_meter_reads_the_largest_card

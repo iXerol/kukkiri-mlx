@@ -106,9 +106,9 @@ def mlx_codec_dir(dest: Path) -> Path:
     return folder
 
 
-def _runtime_files(version: str) -> dict:
+def _runtime_files(version: str, *, ltx_backend: str = "mlx") -> dict:
     table = RELEASES[version][1]
-    if sys.platform != "darwin" or not is_ltx(version):
+    if sys.platform != "darwin" or not is_ltx(version) or ltx_backend == "mps":
         return table
     # MLX loads the split VAE directly. Keep the upstream manifest intact.
     return {k: v for k, v in table.items() if k != "vae.safetensors"} | MLX_VAE
@@ -207,28 +207,28 @@ def version_of(model: str | None) -> str:
     return v
 
 
-def pending_bytes(version: str = VERSION, dest: Path | None = None) -> int:
+def pending_bytes(version: str = VERSION, dest: Path | None = None, *, ltx_backend: str = "mlx") -> int:
     def there(name: str, local: str, size: int) -> bool:
         found = [place(dest, version, local), *_by_hand(dest, version, name), *_donors(dest, version, name)]
         return any(p.is_file() and p.stat().st_size == size for p in found)
 
-    return sum(size for name, (local, size, _) in _runtime_files(version).items()
+    return sum(size for name, (local, size, _) in _runtime_files(version, ltx_backend=ltx_backend).items()
                if dest is None or not there(name, local, size) and _needed(dest, version, name)
                if NEEDS_ONNX or not local.endswith(".onnx"))
 
 
-def copied_bytes(version: str, dest: Path) -> int:
+def copied_bytes(version: str, dest: Path, *, ltx_backend: str = "mlx") -> int:
     def has(paths: list[Path], size: int) -> bool:
         return any(p.is_file() and p.stat().st_size == size for p in paths)
 
-    return sum(size for name, (local, size, _) in _runtime_files(version).items()
+    return sum(size for name, (local, size, _) in _runtime_files(version, ltx_backend=ltx_backend).items()
                if not has([place(dest, version, local), *_by_hand(dest, version, name)], size)
                and has(_donors(dest, version, name), size)
                if NEEDS_ONNX or not local.endswith(".onnx"))
 
 
-def download_size(version: str = VERSION, dest: Path | None = None) -> str:
-    n = pending_bytes(version, dest)
+def download_size(version: str = VERSION, dest: Path | None = None, *, ltx_backend: str = "mlx") -> str:
+    n = pending_bytes(version, dest, ltx_backend=ltx_backend)
     return f"{n / 1e9:.0f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
 
 
@@ -240,8 +240,8 @@ def detector_size(version: str = VERSION) -> str:
     return RELEASES[version][0]
 
 
-def files(version: str = VERSION) -> dict:
-    return {Path(_published(version, k)).name: v for k, v in _runtime_files(version).items()}
+def files(version: str = VERSION, *, ltx_backend: str = "mlx") -> dict:
+    return {Path(_published(version, k)).name: v for k, v in _runtime_files(version, ltx_backend=ltx_backend).items()}
 
 
 def onnx_name(version: str = VERSION) -> str:
@@ -339,9 +339,9 @@ def _no_onnx(det: Path, version: str, dest: Path) -> RuntimeError:
                         f"download-weights \"{dest}\" --model kiyo-{version} to replace the files that differ")
 
 
-def adopt(dest: Path, version: str = VERSION, log=print, roots=None) -> list[str]:
+def adopt(dest: Path, version: str = VERSION, log=print, roots=None, *, ltx_backend: str = "mlx") -> list[str]:
     dest, got = Path(dest), []
-    for name, (local, size, sha) in _runtime_files(version).items():
+    for name, (local, size, sha) in _runtime_files(version, ltx_backend=ltx_backend).items():
         target = place(dest, version, local)
         det = target.parent.parent if local.endswith(".onnx") else target.parent
         if target.is_file() or (local.endswith(".onnx") and not NEEDS_ONNX):
@@ -356,9 +356,9 @@ def adopt(dest: Path, version: str = VERSION, log=print, roots=None) -> list[str
     return got
 
 
-def verify(dest: Path, version: str = VERSION) -> list[str]:
+def verify(dest: Path, version: str = VERSION, *, ltx_backend: str = "mlx") -> list[str]:
     bad = []
-    for key, (name, (local, size, sha)) in zip(_runtime_files(version), files(version).items()):
+    for key, (name, (local, size, sha)) in zip(_runtime_files(version, ltx_backend=ltx_backend), files(version, ltx_backend=ltx_backend).items()):
         if local.endswith(".onnx") and not NEEDS_ONNX or not _needed(dest, version, key):
             continue
         p = place(dest, version, local)
@@ -416,7 +416,7 @@ def _fetch(url: str, part: Path, size: int, log, retries: int = RETRIES, wait_s:
 
 
 def download(dest: Path, base_url: str | None = None, log=print, version: str = VERSION, roots=None,
-             repair: bool = False) -> None:
+             repair: bool = False, *, ltx_backend: str = "mlx") -> None:
     base = (base_url or f"{_base()}/{version}").rstrip("/")
     if not base:
         raise RuntimeError("no download location; pass it with --base-url")
@@ -428,13 +428,13 @@ def download(dest: Path, base_url: str | None = None, log=print, version: str = 
             raise RuntimeError(f"{d} holds your own trained detector (detector.pth): kukkiri does not download into it. "
                                "Pick an empty Weights folder for the published model, or add the missing files yourself")
     dest.mkdir(parents=True, exist_ok=True)
-    adopt(dest, version, log, roots)
+    adopt(dest, version, log, roots, ltx_backend=ltx_backend)
     _stamp_release_onnx(dest, version)
-    table = files(version)
+    table = files(version, ltx_backend=ltx_backend)
     root = base[: -len(version) - 1] if base.endswith(f"/{version}") else None
     remote = {Path(p).name: p for p in PUBLISHED.get(version, {}).values()} if root else {}
-    keys = {Path(_published(version, k)).name: k for k in _runtime_files(version)}
-    todo = verify(dest, version) if repair else [n for n, (local, _, _) in table.items()
+    keys = {Path(_published(version, k)).name: k for k in _runtime_files(version, ltx_backend=ltx_backend)}
+    todo = verify(dest, version, ltx_backend=ltx_backend) if repair else [n for n, (local, _, _) in table.items()
                                                  if not place(dest, version, local).is_file()
                                                  and (NEEDS_ONNX or not local.endswith(".onnx"))]
     todo = [n for n in todo if _needed(dest, version, keys[n])]
@@ -491,13 +491,13 @@ def download(dest: Path, base_url: str | None = None, log=print, version: str = 
             urllib.request.urlopen(f"{base[: -len(version) - 1]}/config.json", timeout=10).close()
         except OSError:
             pass
-    differ = [] if repair else [n for n in verify(dest, version) if place(dest, version, table[n][0]).is_file()]
+    differ = [] if repair else [n for n in verify(dest, version, ltx_backend=ltx_backend) if place(dest, version, table[n][0]).is_file()]
     if differ:
         log(f"kept, though they differ from kiyo-{version}: {', '.join(differ)} (download-weights replaces them)")
     log(f"weights kiyo-{version} ready in {dest}")
 
 
-def missing(weights_dir: Path, version: str = VERSION) -> list[str]:
+def missing(weights_dir: Path, version: str = VERSION, *, ltx_backend: str = "mlx") -> list[str]:
     d = Path(weights_dir)
     out = []
     release = (d / "detector.safetensors").is_file() and (d / "detector.json").is_file()
@@ -515,7 +515,7 @@ def missing(weights_dir: Path, version: str = VERSION) -> list[str]:
     if not ((d / "primary.pth").is_file() or (d / "restorer.safetensors").is_file()):
         out.append("restorer")
     if is_ltx(version) and any(not place(d, version, local).is_file()
-                               for key, (local, _, _) in _runtime_files(version).items()
+                               for key, (local, _, _) in _runtime_files(version, ltx_backend=ltx_backend).items()
                                if key in ("transformer.safetensors", "vae.safetensors", "prompt.safetensors", "lora.safetensors")
                                or key in MLX_VAE):
         out.append("ltx")

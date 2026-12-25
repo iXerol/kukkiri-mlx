@@ -80,6 +80,13 @@ struct NativeTests {
         .utf8)
     let options = try JSONDecoder().decode(Options.self, from: legacyOptions)
     assert(options.vr == .fisheye && options.codec == .hevc && options.gpuTime == .threeQuarters)
+    var backend = Options()
+    assert(backend.arguments.contains("mlx"))
+    backend.ltxBackend = .mps
+    let savedBackend = try JSONDecoder().decode(Options.self, from: JSONEncoder().encode(backend))
+    assert(savedBackend.arguments.contains("mps"))
+    backend.model = "kiyo-v4"
+    assert(!backend.arguments.contains("--ltx-backend"))
     var budget = options
     assert(budget.memoryBudget == 16)
     budget.memoryBudget = 24

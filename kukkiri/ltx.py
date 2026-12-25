@@ -459,6 +459,12 @@ def _merge_pair(state: dict, name: str, delta: torch.Tensor, device: torch.devic
             state[key].copy_(new)
 
 
+def _dequantize(state: dict) -> None:
+    for sc in [k for k in state if k.endswith(".weight_scale")]:
+        w = sc.removesuffix("_scale")
+        state[w] = (state[w].float() * state.pop(sc)[:, None]).to(torch.bfloat16)
+
+
 def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
                       adapter: tuple[Path, float] | None = None, mapped: bool = False) -> torch.nn.Module:
     from ltx_core.model.transformer import LTXVideoOnlyModelConfigurator
@@ -472,7 +478,7 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
         parts = name.removeprefix(PREFIX).split(".")
         return keep is not None and parts[0] == "transformer_blocks" and int(parts[1]) >= keep
 
-    if keep is None and not mapped and device.type == "cuda" and sys.platform != "win32":
+    if keep is None and not mapped and device.type in ("cuda", "mps") and sys.platform != "win32":
         from safetensors.torch import load_file
 
         loaded = load_file(str(path), device=str(device))
@@ -486,6 +492,8 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
     if not mapped and _nvfp4(device):
         _to_nvfp4(state, device)
         logger.info("kiyo-ltx: 4-bit weights (NVFP4)")
+    if device.type == "mps":
+        _dequantize(state)
     for name, mod in list(model.named_modules()):
         if isinstance(mod, torch.nn.Linear) and f"{name}.weight_scale" in state:
             parent, _, child = name.rpartition(".")
@@ -690,7 +698,7 @@ class LtxRestorer:
         self.strength, self.adapter, self.map_blocks, self.version = strength, adapter, map_blocks, version
         self.low_memory = low_memory
         self.device, self.dtype = torch.device(device), torch.bfloat16
-        older = torch.cuda.get_device_capability(self.device)[0] < 8
+        older = self.device.type == "cuda" and torch.cuda.get_device_capability(self.device)[0] < 8
         self.vae_dtype = torch.float16 if older else self.dtype
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
@@ -740,6 +748,8 @@ class LtxRestorer:
             torch.cuda.empty_cache()
 
     def warm(self, n_frames: int) -> None:
+        if self.device.type == "mps":
+            return
         self._warming = True
         try:
             self._warm_clips(n_frames)
@@ -760,14 +770,15 @@ class LtxRestorer:
             gc.collect()
             torch.cuda.empty_cache()
             empty_cache = getattr(torch._C, "_host_emptyCache", None)
-        if empty_cache is not None:
-            empty_cache()
+            if empty_cache is not None:
+                empty_cache()
             self.__init__(self.weights_dir, str(self.device), compile=False, resident_blocks=self.resident_blocks,
                           strength=self.strength, adapter=self.adapter, map_blocks=self.map_blocks, version=self.version,
                           low_memory=self.low_memory)
             self._warming = True
             self._warm_clips(n_frames)
-        torch.cuda.synchronize()
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
         self._warming = False
 
     def _warm_clips(self, n_frames: int) -> None:
@@ -784,22 +795,26 @@ class LtxRestorer:
     @torch.inference_mode()
     def restore_canvas(self, crops, lead=None) -> np.ndarray:
         from kukkiri import limits
+        from kukkiri.device import gpu_lock
 
         token = None if getattr(self, "_warming", False) else limits.begin()
         try:
             try:
-                return self._restore_canvas(crops, lead)
+                with gpu_lock():
+                    return self._restore_canvas(crops, lead)
             except torch.OutOfMemoryError:
                 pass
             gc.collect()
             torch.cuda.empty_cache()
             logger.warning("kiyo-ltx: a clip ran out of GPU memory; cache cleared, trying it once more")
-            return self._restore_canvas(crops, lead)
+            with gpu_lock():
+                return self._restore_canvas(crops, lead)
         finally:
             limits.end(token)
 
     def _drain(self) -> None:
-        torch.cuda.current_stream(self.device).synchronize()
+        if self.device.type == "cuda":
+            torch.cuda.current_stream(self.device).synchronize()
 
     def _restore_canvas(self, crops, lead=None) -> np.ndarray:
         from ltx_core.components.diffusion_steps import EulerDiffusionStep

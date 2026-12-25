@@ -1,6 +1,7 @@
 """Prepare app-managed dependencies for a user-selected Python interpreter."""
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -99,9 +100,14 @@ def bootstrap(selected, root, manifest, worker):
 def install(manifest, worker):
     wanted = requirements(manifest)
     absent = missing(wanted)
+    if (Path(worker) / "ltx_core").is_dir():
+        if importlib.util.find_spec("torchaudio") is None:
+            run([sys.executable, "-m", "pip", "install", "--no-deps", "torchaudio==2.11.0"])
     probe = [sys.executable, "-c",
              "import sys; sys.path.insert(0, sys.argv[1]); "
              "import certifi, torch, torchvision, cv2, av, rfdetr, mlx, ltx_core_mlx", worker]
+    if (Path(worker) / "ltx_core").is_dir():
+        probe[2] += "; from ltx_pipelines.utils.blocks import ImageConditioner, VideoDecoder"
     verified = False
     if not absent:
         try:

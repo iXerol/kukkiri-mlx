@@ -146,10 +146,14 @@ def parse(api: dict, amd: bool = False) -> Release | None:
 
 def newer(version: str, installed: str) -> bool:
     def parts(v: str):
-        return tuple(int(x) for x in v.lstrip("v").split("."))
+        m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\.dev(\d+))?", v.lstrip("v"))
+        if m is None:
+            raise ValueError(v)
+        dev = m[4]
+        return (int(m[1]), int(m[2]), int(m[3]), 0 if dev is not None else 1, int(dev or 0))
 
     try:
-        return parts(version) > parts(installed)
+        return installed.lstrip("v") != "0.0.0.dev0" and parts(version) > parts(installed)
     except ValueError:
         return False
 

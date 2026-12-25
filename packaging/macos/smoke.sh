@@ -32,6 +32,7 @@ python3 -m kukkiri restore --help >/dev/null
 # Exercise oneDNN's executable memory allocation with the bundled interpreter.
 python3 - <<'PY'
 import torch
+from ltx_pipelines.utils.blocks import ImageConditioner, VideoDecoder
 
 if torch.backends.mkldnn.is_available():
     input_tensor = torch.ones(1, 64, 128, 128).to_mkldnn()

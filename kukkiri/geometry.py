@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from kukkiri.device import Device, pick
+
 Box = tuple[int, int, int, int]
 
 MARGIN_BLOCKS = 2
@@ -127,7 +129,9 @@ def _canvas_gpu(frames_idx: list[int], frames, size: int, rects: list[Box], s: f
     for i, (x0, y0, x1, y1) in zip(frames_idx, rects):
         (th, tw), (top, left) = _fit((x0, y0, x1, y1), s, size)
         f = frames[i]
-        f = f if isinstance(f, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(f)).cuda()
+        if not isinstance(f, torch.Tensor):
+            f = torch.from_numpy(np.ascontiguousarray(f))
+            f = f.cuda() if pick() is Device.CUDA else f
         crop = f[y0:y1, x0:x1].permute(2, 0, 1)[None].float()
         if s < 1:
             crop = F.interpolate(crop, size=(th, tw), mode="area")

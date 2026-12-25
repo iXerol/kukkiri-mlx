@@ -20,7 +20,7 @@ app = Path(os.getenv("KUKKIRI_DIST", repo / "dist")) / "Kukkiri MLX.app"
 base = Path(sys.base_prefix)
 if sys.prefix == sys.base_prefix or not (base / "Python").exists() or os.uname().machine != "arm64":
     sys.exit("Use a Homebrew framework Python virtual environment on Apple Silicon.")
-for name in ("mlx", "torch", "ltx_core_mlx", "rfdetr", "certifi"):
+for name in ("mlx", "torch", "ltx_core_mlx", "ltx_core", "ltx_pipelines", "torchaudio", "rfdetr", "certifi"):
     if not find_spec(name):
         sys.exit(f"Install {name} before building.")
 app.parent.mkdir(exist_ok=True)
@@ -90,8 +90,11 @@ def build():
     shutil.copyfile(here / "bootstrap_runtime.py", worker / "bootstrap_runtime.py")
     project = tomllib.loads((repo / "pyproject.toml").read_text())["project"]
     requirements = project["dependencies"] + project["optional-dependencies"]["mlx"] + ["certifi"]
+    requirements += project["optional-dependencies"]["ltx"] + ["cloudpickle"]
     (worker / "requirements-macos.json").write_text(json.dumps(requirements))
     shutil.copytree(Path(find_spec("ltx_core_mlx").origin).parent, worker / "ltx_core_mlx", ignore=ignore)
+    for module in ("ltx_core", "ltx_pipelines"):
+        shutil.copytree(Path(find_spec(module).origin).parent, worker / module, ignore=ignore)
     catalog = subprocess.check_output(
         [sys.executable, "-c", "from kukkiri.weights import MODELS; from kukkiri.cli import VIDEO_EXTS; "
          "import json; print(json.dumps(dict(models=MODELS, extensions=sorted(VIDEO_EXTS))))"], cwd=repo)

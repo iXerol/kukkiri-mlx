@@ -237,6 +237,7 @@ def _layer_over(layer: dict, rect, crop, m, frame_hw) -> None:
         layer["color"] = torch.zeros((3, *frame_hw), device=crop.device)
         layer["alpha"] = torch.zeros((1, *frame_hw), device=crop.device)
     x0, y0, x1, y1 = rect
+    layer.setdefault("rects", []).append(rect)
     for name, over in (("color", crop), ("alpha", 1.0)):
         layer[name][:, y0:y1, x0:x1] = layer[name][:, y0:y1, x0:x1] * (1.0 - m) + over * m
 

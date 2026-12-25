@@ -9,7 +9,7 @@ from kukkiri import gui
 
 
 def test_power_commands():
-    assert gui.power_command("shutdown", "win32") == ["shutdown", "/s", "/t", "0"]
+    assert gui.power_command("shutdown", "win32") == ["shutdown", "/s", "/f", "/t", "0"]
     assert gui.power_command("sleep", "win32") is None
     assert gui.power_command("shutdown", "linux") == ["systemctl", "poweroff"]
     assert gui.power_command("sleep", "linux") == ["systemctl", "suspend"]

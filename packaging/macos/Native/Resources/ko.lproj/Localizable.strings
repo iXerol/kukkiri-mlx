@@ -662,5 +662,11 @@
 	<string>끝까지 (예: 0:30 = 30초)</string>
 	<key>whole video</key>
 	<string>전체 동영상</string>
+	<key>LTX backend</key>
+	<string>LTX 백엔드</string>
+	<key>MPS requires 64 GB of unified memory and a flat video. MLX supports VR.</key>
+	<string>MPS는 64GB의 통합 메모리와 일반 영상이 필요합니다. MLX는 VR을 지원합니다.</string>
+	<key>MPS requires 64 GB of unified memory. Choose MLX on this Mac.</key>
+	<string>MPS는 64GB의 통합 메모리가 필요합니다. 이 Mac에서는 MLX를 선택하세요.</string>
 </dict>
 </plist>

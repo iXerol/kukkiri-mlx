@@ -71,12 +71,17 @@ enum GPUTime: String, CaseIterable, Codable {
   }
 }
 
+enum LTXBackend: String, Codable {
+  case mlx, mps
+}
+
 struct Options: Codable, Equatable {
   var model = "kiyo-ltx-v1.2"
   var sensitivity: Sensitivity = .normal
   var vr: VideoFormat = .flat
   var codec: Codec = .h264
   var quality: Quality = .same
+  var ltxBackend: LTXBackend?
   var strength = 1.0
   var minimum = 9
   var gpuMemory: String?
@@ -88,6 +93,7 @@ struct Options: Codable, Equatable {
   var patch = false
   var previews = false
 
+  var usesMPS: Bool { usesLTX && ltxBackend == .mps }
   var usesLTX: Bool { model.hasPrefix("kiyo-ltx") }
 
   // Legacy queues stored a separate Metal cap. Include the system reserve
@@ -112,6 +118,7 @@ struct Options: Codable, Equatable {
     ]
     if usesLTX {
       args += [
+        "--ltx-backend", (ltxBackend ?? .mlx).rawValue,
         "--ltx-strength", String((strength * 100).rounded() / 100), "--ltx-min-size",
         String(minimum),
       ]

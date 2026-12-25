@@ -184,6 +184,8 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
     st = Path(src).stat()
     meta = made_with(cfg, weights_dir)
     config = {k: v for k, v in asdict(cfg).items() if v is not None or k not in ("custom_lora", "custom_detector")}
+    if cfg.ltx_backend == "mlx":
+        config.pop("ltx_backend")
     ident = {"source": str(Path(src).resolve()), "size": st.st_size, "mtime": int(st.st_mtime), "config": config,
              "threshold": threshold, "weights": str(Path(weights_dir).resolve()), "section": section,
              "kukkiri": __version__, "detector": meta["detector"]}
@@ -204,7 +206,8 @@ def _same_job(saved: dict, ident: dict) -> bool:
     if not isinstance(saved, dict) or {**saved, "kukkiri": ident["kukkiri"]} != ident:
         return False
     was, now = str(saved.get("kukkiri")), ident["kukkiri"]
-    return was == now or (newer(now, was) and (was == OLDEST_PARTS_VERSION or newer(was, OLDEST_PARTS_VERSION)))
+    return was == now or (".dev" not in was and newer(now, was)
+                          and (was == OLDEST_PARTS_VERSION or newer(was, OLDEST_PARTS_VERSION)))
 
 
 def _assign(bounds: list[list[int]], gpus: list[int]) -> dict[int, list[int]]:

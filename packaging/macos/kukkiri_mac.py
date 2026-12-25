@@ -151,8 +151,15 @@ def main(command, model, root, *args):
         output = Path(args[2])
         if not Path(args[0]).is_file() or os.path.lexists(output):
             raise ValueError("Source missing or destination already exists.")
-        if missing(weights, version) and pending_bytes(version, weights):
-            emit(download={"model": model, "size": download_size(version, weights), "directory": str(weights)})
+        backend = args[args.index("--ltx-backend") + 1] if "--ltx-backend" in args else "mlx"
+        if backend == "mps":
+            from kukkiri.cli import MAC_LTX_MIN_GB, _ram_gb
+
+            installed = _ram_gb()
+            if installed is not None and 0 < installed < MAC_LTX_MIN_GB:
+                raise ValueError(f"MPS requires {MAC_LTX_MIN_GB} GB of memory. Select MLX on this Mac.")
+        if missing(weights, version, ltx_backend=backend) and pending_bytes(version, weights, ltx_backend=backend):
+            emit(download={"model": model, "size": download_size(version, weights, ltx_backend=backend), "directory": str(weights)})
             while True:
                 response = os.read(sys.stdin.fileno(), 1)
                 if response == b"y":

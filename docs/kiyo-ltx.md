@@ -87,7 +87,27 @@ echo "$VIRTUAL_ENV/ltx-2-mlx/packages/ltx-core-mlx/src" > "$site_dir/ltx_core_ml
 kukkiri restore input.mp4 --model kiyo-ltx-v1.2 --ltx-strength 0.9
 ```
 
-On macOS, the first run and `download-weights` use the 1.45 GB split VAE from
+### Apple Silicon backends
+
+Choose **LTX Restoration → LTX backend** in the native app or use
+`--ltx-backend mlx` (default) or `--ltx-backend mps` with `restore` and
+`download-weights`. MPS uses the upstream PyTorch implementation and requires
+at least 64 GB of installed unified memory. It supports flat video only.
+Use MLX for VR and `--full-frame`. Both backends share the transformer,
+prompt and adapter files. MPS downloads the combined PyTorch VAE.
+
+For MPS from the CLI, use Python 3.13 and install the upstream dependencies
+in the same environment. Local app builds require both sets of dependencies.
+
+```sh
+python -m pip install -e '.[ltx]'
+LTX=https://github.com/Lightricks/LTX-2/archive/f0f2f8607189c78a72420b2b63cb1975b5eca179.zip
+python -m pip install --no-deps torchaudio==2.11.0 cloudpickle \
+  "ltx-core @ $LTX#subdirectory=packages/ltx-core" "ltx-pipelines @ $LTX#subdirectory=packages/ltx-pipelines"
+kukkiri restore input.mp4 --model kiyo-ltx-v1.2 --ltx-backend mps
+```
+
+For MLX on macOS, the first run and `download-weights` use the 1.45 GB split VAE from
 [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/ltx-2.5-mlx).
 The combined PyTorch VAE is skipped. All three versions reuse a complete
 `mlx/` cache in any sibling model folder. Existing files are preserved.

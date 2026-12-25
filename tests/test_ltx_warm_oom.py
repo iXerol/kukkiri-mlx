@@ -10,7 +10,7 @@ from kukkiri import ltx
                                  "CUDA error: out of memory"])
 def test_out_of_memory_is_raised(err):
     r = ltx.LtxRestorer.__new__(ltx.LtxRestorer)
-    r.compiled = True
+    r.compiled, r.device = True, torch.device("cpu")
 
     def boom(n):
         raise RuntimeError(err)
@@ -37,7 +37,7 @@ def test_other_errors_reload_uncompiled_with_the_same_settings(monkeypatch, vers
     monkeypatch.setattr(torch._dynamo, "reset", lambda: None)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
-    monkeypatch.setattr(torch._C, "_host_emptyCache", lambda: None)
+    monkeypatch.setattr(torch._C, "_host_emptyCache", lambda: None, raising=False)
     r.warm(8)
     assert calls == [8, 8]
     assert inits == [(("w", "cpu"), {"compile": False, "resident_blocks": 0, "strength": 0.7, "adapter": "a",

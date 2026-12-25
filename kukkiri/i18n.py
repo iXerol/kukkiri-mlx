@@ -154,11 +154,11 @@ _STRINGS = {
     "High (also finds faint or small mosaics)": (
         "높음 (흐리거나 작은 모자이크도 감지)", "高（也能检测模糊或细小的马赛克）", "高（也能偵測模糊或細小的馬賽克）"),
     "Low (fewer false detections)": ("낮음 (오감지 감소)", "低（减少误检）", "低（減少誤判）"),
-    "Also write a patch file": ("패치 파일도 저장", "同时生成补丁文件", "同時產生修補檔"),
-    "Also saves a small file with only what the restore changed. With the same original video, `kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed.": (
-        "복원으로 바뀐 부분만 담은 작은 파일도 함께 저장합니다. 같은 원본 동영상이 있으면 `kukkiri apply`가 어떤 컴퓨터에서든 GPU 없이 이 파일로 복원된 동영상을 다시 만듭니다.",
-        "同时保存一个只包含修复所改动内容的小文件。只要有同一个原视频，`kukkiri apply` 就能在任何电脑上用它重新生成修复后的视频，无需 GPU。",
-        "同時儲存一個只包含修復所更動內容的小檔案。只要有同一個原始影片，`kukkiri apply` 就能在任何電腦上用它重新產生修復後的影片，不需要 GPU。",
+    "Also write a patch file (alpha)": ("패치 파일도 저장 (알파)", "同时生成补丁文件（alpha）", "同時產生修補檔（alpha）"),
+    "Also saves a small file with only what the restore changed. With the same original video, `kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed. Alpha: the format may still change.": (
+        "복원으로 바뀐 부분만 담은 작은 파일도 함께 저장합니다. 같은 원본 동영상이 있으면 `kukkiri apply`가 어떤 컴퓨터에서든 GPU 없이 이 파일로 복원된 동영상을 다시 만듭니다. 알파: 형식이 바뀔 수 있습니다.",
+        "同时保存一个只包含修复所改动内容的小文件。只要有同一个原视频，`kukkiri apply` 就能在任何电脑上用它重新生成修复后的视频，无需 GPU。Alpha：格式仍可能变化。",
+        "同時儲存一個只包含修復所更動內容的小檔案。只要有同一個原始影片，`kukkiri apply` 就能在任何電腦上用它重新產生修復後的影片，不需要 GPU。Alpha：格式仍可能變動。",
     ),
     "No patch file for this video: it does not work with a section, VR, Limit to 1080p or all GPUs yet.": (
         "이 동영상은 패치 파일을 만들지 않습니다: 구간 복원, VR, 1080p로 제한, 모든 GPU 사용과는 아직 함께 쓸 수 없습니다.",

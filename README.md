@@ -5,7 +5,7 @@
 This fork of [treehog2/kukkiri](https://github.com/treehog2/kukkiri) adds experimental
 **MLX support for Apple Silicon**. It keeps kukkiri's CLI, desktop app, detection,
 tracking and compositing. On Mac, PyTorch MPS handles detection and kiyo-v4.
-MLX runs the LTX pass for `kiyo-ltx-v1.2`, `kiyo-ltx-v1.1` and `kiyo-ltx-v1`.
+MLX is the default LTX backend for `kiyo-ltx-v1.2`, `kiyo-ltx-v1.1` and `kiyo-ltx-v1`.
 
 [Install on Mac](#mac-apple-silicon-experimental) · [Set up kiyo-ltx with MLX](docs/kiyo-ltx.md#apple-silicon-experimental)
 
@@ -53,6 +53,7 @@ python -m pip install .
 For **kiyo-ltx**, follow the [MLX setup guide](docs/kiyo-ltx.md#apple-silicon-experimental)
 in the same virtual environment. It installs the MLX extra and pins
 [`ltx-core-mlx` from xocialize/ltx-2-mlx](https://github.com/xocialize/ltx-2-mlx/tree/c952c8f601e4fc5371d91b609ef5e0d85ba23751/packages/ltx-core-mlx).
+For the optional [PyTorch MPS backend](docs/kiyo-ltx.md#apple-silicon-backends), use a Mac with at least 64 GB of unified memory.
 The fork loads kukkiri's Transformer and prompt weights directly and uses the split
 video VAE from [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/ltx-2.5-mlx).
 
@@ -62,7 +63,7 @@ video VAE from [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/
 
 #### Resume an interrupted Apple Silicon restore
 
-The app and CLI save checkpoints for kiyo-v4 (MPS) and kiyo-ltx (MLX) in
+The app and CLI save checkpoints for kiyo-v4 (MPS) and kiyo-ltx (MLX or MPS) in
 `<output>.kukkiri-resume/` beside the destination. Run the same job again with
 the same input, output path, model and settings to resume. See
 [Restore recovery and timing](docs/restore-recovery.md) for the files to keep
@@ -74,7 +75,7 @@ See [macOS releases](packaging/macos/README.md) for the GitHub Actions build, De
 
 Use an Apple Silicon Mac with Swift 6 and Xcode Command Line Tools, Homebrew Python and
 Homebrew FFmpeg. Start with a dedicated virtual environment and finish the
-[MLX setup](docs/kiyo-ltx.md#apple-silicon-experimental) above. The builder produces a small launcher and a separate runtime archive from the installed packages.
+[MLX setup](docs/kiyo-ltx.md#apple-silicon-experimental) and [MPS setup](docs/kiyo-ltx.md#apple-silicon-backends) above. The builder produces a small launcher and a separate runtime archive from the installed packages.
 
 ```sh
 python -m pip install psutil certifi pillow
@@ -170,7 +171,7 @@ for details on rate selection and stream alignment.
 | `--keep-fps` | kiyo-ltx preserves source timing, including variable frame rates |
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
 | `--vr sbs` | side-by-side 180° VR video ([details](docs/vr.md)) |
-| `--patch` | also write a small patch file; `kukkiri apply`, or the small kukkiri-apply program on Windows, rebuilds the restored video from it and the original, no GPU needed ([details](docs/patches.md)) |
+| `--patch` | also write a small patch file; `kukkiri apply`, or the small kukkiri-apply program on Windows, rebuilds the restored video from it and the original, no GPU needed (alpha, [details](docs/patches.md)) |
 | `--codec hevc` | HEVC output: about a third smaller at the same quality (`h264`, the default, plays everywhere) |
 | `--quality smaller` / `higher` | Output size and quality: `same` (the default) is about the source's bitrate, `smaller` about 0.7x (a little softer), `higher` about 1.5x |
 | `--restart` | start an interrupted restore over instead of resuming it |

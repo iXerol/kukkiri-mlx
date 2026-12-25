@@ -553,3 +553,119 @@ def test_patch_writer_writes_its_picture_with_the_given_matrix(tmp_path):
                                   "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
             off = np.abs(np.frombuffer(raw, np.uint8).reshape(-1, 3).mean(0) - [60, 120, 200]).max()
             assert (off < 1.5) == (read == matrix), (matrix, read, off)
+
+
+@pytest.mark.parametrize("tags", [["-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m"],
+                                  ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"], []])
+def test_apply_keeps_the_originals_colour_tags(tmp_path, tags):
+    src = _video(tmp_path / "a.mp4", 2, 25, *tags)
+    made = _write(tmp_path / "a.patch.mkv", src, 50)
+    patch.apply(src, made, tmp_path / "out.mp4")
+    def tags_of(v):
+        return subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                        "stream=color_space,color_primaries,color_transfer", "-of", "csv=p=0", str(v)], text=True).strip()
+    assert tags_of(tmp_path / "out.mp4") == tags_of(src)
+
+
+def test_the_patch_picture_carries_its_colours_past_the_mask(tmp_path):
+    color, alpha = torch.zeros(3, 48, 64), torch.zeros(1, 48, 64)
+    alpha[:, 16:32, 20:44] = 1.0
+    color[:, 16:32, 20:44] = 180.0
+    out = tmp_path / "e.patch.mkv"
+    w = patch.PatchWriter(out, 64, 48, 25.0, {"source": {}, "fps": 25.0})
+    for _ in range(3):
+        w.write({"color": color.clone(), "alpha": alpha.clone()})
+    w.close()
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(out), "-map", "0:v:0", "-frames:v", "1", "-vf",
+                          "format=gray", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    y = np.frombuffer(raw, np.uint8).reshape(48, 64).astype(float)
+    ring = y[13:35, 17:47].copy()
+    ring[3:19, 3:27] = np.nan
+    assert np.nanmin(ring) > 120, np.nanmin(ring)
+    assert y[2, 2] < 40
+
+
+def test_a_patch_records_its_writer_and_a_patch_without_one_is_writer_1(tmp_path):
+    src = _video(tmp_path / "a.mp4")
+    made = _write(tmp_path / "a.patch.mkv", src, 50)
+    assert patch.read_patch(made)[0]["writer"] == patch.WRITER == 2
+    old, _ = patch.read_patch(Path(__file__).parent / "data" / "golden.kukkiri-kiyo-v4.patch.mkv")
+    assert "writer" not in old
+
+
+def test_padding_works_per_area_and_at_the_frame_border():
+    color, valid = torch.zeros(3, 48, 64), torch.zeros(1, 48, 64, dtype=torch.bool)
+    for x0, y0, x1, y1 in ((0, 0, 8, 8), (50, 36, 60, 44)):
+        color[:, y0:y1, x0:x1], valid[:, y0:y1, x0:x1] = 150.0, True
+    out = patch._edge_padded(color.clone(), valid, [(0, 0, 8, 8), (50, 36, 60, 44)])
+    assert torch.equal(out[:, valid[0]], color[:, valid[0]])
+    assert out[0, 10, 4] > 140 and out[0, 34, 55] > 140 and out[0, 40, 61] > 140
+    assert out[0, 24, 30] == 0
+
+
+@pytest.mark.parametrize("bad", ["x", None, [2]])
+def test_a_patch_with_a_bad_writer_is_refused(tmp_path, monkeypatch, bad):
+    src = _video(tmp_path / "a.mp4")
+    made = _write(tmp_path / "a.patch.mkv", src, 50)
+    real = subprocess.run
+
+    def run(cmd, *a, **k):
+        r = real(cmd, *a, **k)
+        if isinstance(cmd, list) and "format_tags:stream=nb_read_packets" in cmd:
+            j = json.loads(r.stdout)
+            tag = json.loads(j["format"]["tags"][patch.PATCH_TAG])
+            tag["writer"] = bad
+            j["format"]["tags"][patch.PATCH_TAG] = json.dumps(tag)
+            r = SimpleNamespace(stdout=json.dumps(j), returncode=0, stderr="")
+        return r
+
+    monkeypatch.setattr(patch.subprocess, "run", run)
+    with pytest.raises(patch.PatchMismatch):
+        patch.read_patch(made)
+
+
+@pytest.mark.parametrize("writer", [1, 2])
+def test_no_dark_line_past_the_restored_area_with_either_writer(tmp_path, monkeypatch, writer):
+    src = _video(tmp_path / "a.mp4")
+    original = _frames(src)
+
+    def box(i):
+        a = np.zeros((1, H, W), np.float32)
+        a[:, 80:160, 100:220] = 1.0
+        return np.full((3, H, W), 200.0, np.float32), a
+
+    if writer == 1:
+        monkeypatch.setattr(patch, "_edge_padded", lambda color, valid, rects=None: color)
+        monkeypatch.setattr(patch, "WRITER", 1)
+    made = _write(tmp_path / "a.patch.mkv", src, 50, layers=box)
+    assert patch.read_patch(made)[0]["writer"] == writer
+    patch.apply(src, made, tmp_path / "out.mp4")
+    got = _frames(tmp_path / "out.mp4")
+    ring = np.zeros((H, W), bool)
+    ring[77:163, 97:223] = True
+    ring[80:160, 100:220] = False
+    idx = [i for i in range(50) if i % 5 != 4]
+    darker = (original[idx] - got[idx]).mean(-1)[:, ring]
+    assert np.percentile(darker, 99) < (15 if writer == 1 else 6), np.percentile(darker, 99)
+
+
+@pytest.mark.parametrize("size, want", [((1920, 1080), 24), ((1280, 720), 24), ((1080, 1920), 24), ((960, 540), 18),
+                                        ((426, 240), 18), ((720, 1280), 24), ((540, 960), 18)])
+def test_the_patch_quality_follows_the_frame_size(monkeypatch, size, want):
+    monkeypatch.delenv(patch.QUALITY_ENV, raising=False)
+    assert patch.patch_crf(*size) == want
+
+
+@pytest.mark.parametrize("env, want", [("12", 12), ("0", 0), ("51", 51), ("52", 24), ("-1", 24), ("high", 24), ("", 24)])
+def test_the_patch_quality_can_be_set_for_a_debugger(monkeypatch, env, want):
+    monkeypatch.setenv(patch.QUALITY_ENV, env)
+    assert patch.patch_crf(1920, 1080) == want
+
+
+def test_a_lower_patch_quality_number_makes_a_bigger_patch(tmp_path, monkeypatch):
+    src = _video(tmp_path / "a.mp4")
+    sizes = []
+    for crf in ("30", "10"):
+        monkeypatch.setenv(patch.QUALITY_ENV, crf)
+        sizes.append(_write(tmp_path / f"{crf}.patch.mkv", src, 50).stat().st_size)
+    assert sizes[1] > sizes[0]

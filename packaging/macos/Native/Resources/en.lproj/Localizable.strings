@@ -628,5 +628,11 @@
 	<string>to the end (e.g. 0:30 for 30 seconds)</string>
 	<key>whole video</key>
 	<string>whole video</string>
+	<key>LTX backend</key>
+	<string>LTX backend</string>
+	<key>MPS requires 64 GB of unified memory and a flat video. MLX supports VR.</key>
+	<string>MPS requires 64 GB of unified memory and a flat video. MLX supports VR.</string>
+	<key>MPS requires 64 GB of unified memory. Choose MLX on this Mac.</key>
+	<string>MPS requires 64 GB of unified memory. Choose MLX on this Mac.</string>
 </dict>
 </plist>

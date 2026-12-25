@@ -88,7 +88,7 @@ def _power_icon(color: QColor, moon: bool = False, size: int = 16) -> QIcon:
 
 def power_command(action: str, platform: str = sys.platform) -> list[str] | None:
     if platform == "win32":
-        return ["shutdown", "/s", "/t", "0"] if action == "shutdown" else None
+        return ["shutdown", "/s", "/f", "/t", "0"] if action == "shutdown" else None
     if platform == "darwin":
         return ["pmset", "sleepnow"]
     return ["systemctl", "poweroff" if action == "shutdown" else "suspend"]
@@ -773,7 +773,7 @@ class MainWindow(QMainWindow):
         self._t(self.max_1080p.setText, "Limit to 1080p (faster for 4K videos)")
         self._t(self.skip_check.setText, "Restore even if a video looks uncensored")
         self._t(self.keep_fps.setText, "Keep videos over 30 fps at their full frame rate (kiyo-ltx, slower)")
-        self._t(self.patch.setText, "Also write a patch file")
+        self._t(self.patch.setText, "Also write a patch file (alpha)")
         from kukkiri.health import ram_bytes
 
         card_gb = max((gb for _, _, gb in self.gpus), default=0.0)

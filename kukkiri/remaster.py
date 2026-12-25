@@ -52,6 +52,7 @@ class RemasterConfig:
     full_frame: bool = False
     codec: str = "h264"
     codec_fitted: bool = False
+    ltx_backend: str = "mlx"
     ltx_strength: float = 1.0
     custom_lora: str | None = None
     custom_detector: str | None = None
@@ -209,7 +210,9 @@ def _ltx_staged(big: bool = False) -> bool:
     import torch
 
     env = os.environ.get("KUKKIRI_LTX_STAGED")
-    if env:
+    if device.pick() is Device.MPS:
+        staged = False
+    elif env:
         staged = env == "1"
     else:
         from kukkiri import limits
@@ -234,6 +237,8 @@ def _ltx_staged(big: bool = False) -> bool:
 def _ltx_resident_blocks() -> int | None:
     import torch
 
+    if device.pick() is Device.MPS:
+        return None
     env = os.environ.get("KUKKIRI_LTX_RESIDENT_BLOCKS")
     if env:
         return int(env)
@@ -445,7 +450,7 @@ def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch
     # MLX residency depends on the current video's frame window.
     if os.environ.get("KUKKIRI_KEEP_MODELS") != "1" or (cfg.ltx and (device.pick() is Device.MPS or _ltx_staged(big))):
         return _build_models(weights_dir, cfg, threshold, batch, big)
-    key = (str(weights_dir), cfg.version, cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_strength, cfg.custom_lora, cfg.custom_detector, threshold, batch)
+    key = (str(weights_dir), cfg.version, cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_strength, cfg.ltx_backend, cfg.custom_lora, cfg.custom_detector, threshold, batch)
     if key not in _MODEL_CACHE:
         _MODEL_CACHE.clear()
         _MODEL_CACHE[key] = _build_models(weights_dir, cfg, threshold, batch)
@@ -457,7 +462,7 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     from kukkiri.restorer import VideoRestorer
     from kukkiri.weights import detector_checkpoint, detector_name, own_restore_detector, restore_detector_dir, restorer_weights
 
-    compile_ok = cfg.ltx and importlib.util.find_spec("triton") is not None and os.environ.get("KUKKIRI_LTX_COMPILE", "1") != "0"
+    compile_ok = device.pick() is Device.CUDA and cfg.ltx and importlib.util.find_spec("triton") is not None and os.environ.get("KUKKIRI_LTX_COMPILE", "1") != "0"
     if compile_ok:
         from torch._inductor.runtime.cache_dir_utils import default_cache_dir
 
@@ -497,7 +502,7 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     restorer = VideoRestorer(restorer_weights(weights_dir), device=device.pick().value, fp16=not full, trt_steps=not full and device.nvidia(),
                              cuda_graph=not full and device.nvidia(), engine_dir=weights_dir)
     restorer.graph_batch = batch
-    if cfg.ltx and device.pick() is Device.MPS:
+    if cfg.ltx and device.pick() is Device.MPS and cfg.ltx_backend == "mlx":
         from kukkiri.ltx_mlx import MlxRestorer
 
         restorer.ltx = MlxRestorer(weights_dir, **_ltx_strength(weights_dir, cfg))
@@ -515,7 +520,7 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
                                                     map_blocks=_ltx_map_blocks(), low_memory=_ltx_low_memory(),
                                                     **_ltx_strength(weights_dir, cfg))
         else:
-            restorer.ltx = LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=_ltx_resident_blocks(),
+            restorer.ltx = LtxRestorer(weights_dir, device.pick().value, compile=compile_ok, resident_blocks=_ltx_resident_blocks(),
                                        **_ltx_strength(weights_dir, cfg))
         restorer.ltx_min_size = cfg.ltx_min_size
     os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", str(batch))
@@ -1094,7 +1099,7 @@ def _restore_once(
     n_frames = timing["frames"]
     height = int(info.get("height") or 0)
     window = max(CLIP, min_length - 1) + gap + 32
-    if cfg.ltx and device.pick() is Device.MPS:
+    if cfg.ltx and device.pick() is Device.MPS and cfg.ltx_backend == "mlx":
         width = int(info.get("width") or 0)
         hw = (height, width)
         if not cfg.vr:

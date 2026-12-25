@@ -86,7 +86,7 @@ def test_existing_output_rejected_before_download(worker, tmp_path):
 def test_foreign_file_cannot_report_success(worker, tmp_path, monkeypatch, result):
     src, dst = tmp_path / "a.mp4", tmp_path / "b.mp4"
     src.touch()
-    monkeypatch.setattr(worker, "missing", lambda *_: [])
+    monkeypatch.setattr(worker, "missing", lambda *_, **kwargs: [])
 
     def unrelated_output(process, output, token, temp):
         process.wait()
@@ -104,7 +104,7 @@ def test_foreign_file_cannot_report_success(worker, tmp_path, monkeypatch, resul
 def test_worker_recognizes_only_its_own_published_video(worker, tmp_path, monkeypatch, replaced):
     src, dst = tmp_path / "a.mp4", tmp_path / "b.mp4"
     src.touch()
-    monkeypatch.setattr(worker, "missing", lambda *_: [])
+    monkeypatch.setattr(worker, "missing", lambda *_, **kwargs: [])
     launch = subprocess.Popen
     script = """
 from kukkiri.mux import _publish
@@ -192,9 +192,9 @@ def test_cancel_weight_download_before_launch(worker, tmp_path, monkeypatch, cap
     reader, writer = os.pipe()
     os.write(writer, b"x")
     os.close(writer)
-    monkeypatch.setattr(worker, "missing", lambda *_: ["weights"])
-    monkeypatch.setattr(worker, "pending_bytes", lambda *_: 10)
-    monkeypatch.setattr(worker, "download_size", lambda *_: "10 B")
+    monkeypatch.setattr(worker, "missing", lambda *_, **kwargs: ["weights"])
+    monkeypatch.setattr(worker, "pending_bytes", lambda *_, **kwargs: 10)
+    monkeypatch.setattr(worker, "download_size", lambda *_, **kwargs: "10 B")
     monkeypatch.setattr(worker.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected launch"))
     with os.fdopen(reader, "rb") as control:
         monkeypatch.setattr(worker.sys, "stdin", control)

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.19.7
+
+### New
+
+- kiyo-ltx on Apple Silicon Macs with 64 GB of memory or more, experimental and slow (about 1 frame a second), command line only. [How to set it up](https://github.com/treehog2/kukkiri#mac-apple-silicon-experimental)
+
+### Fixes
+
+- Patch files are labelled alpha again: their format may still change while they settle
+- Patch files of videos below 720p keep more of the restored detail (about 1.8x the size, still small). `KUKKIRI_PATCH_QUALITY` sets the quality by hand ([details](https://github.com/treehog2/kukkiri/blob/main/docs/patches.md))
+- Videos rebuilt from a patch file no longer have a thin dark outline around the restored areas. New patches are made without it, and applying an older patch removes it (kukkiri-apply 0.19.7 or `kukkiri apply`)
+- Shut down when done now works while the PC is locked, the usual case overnight (thanks to @278678351-ctrl for finding the cause, [#85](https://github.com/treehog2/kukkiri/issues/85))
+- A test build of a version (for testers) is offered that version once it is released, instead of no updates at all
+- Videos whose audio repeats a frame no longer stop the restore with "mux failed" (thanks to @royemilan for the analysis, [#92](https://github.com/treehog2/kukkiri/issues/92))
+- Applying a patch keeps the original video's colour information, so videos in less common colour formats play with the right colours
+
 ## 0.19.6
 
 Also new if you are updating from 0.19.4 or older ([0.19.5](https://github.com/treehog2/kukkiri/releases/tag/v0.19.5)): custom models, kukkiri-apply for patch files, kiyo-ltx on 6 GB cards, a faster kiyo-ltx start, and temporary files on another drive.

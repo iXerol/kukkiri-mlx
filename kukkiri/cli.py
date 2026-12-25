@@ -316,6 +316,9 @@ def _gpu_problem() -> str | None:
     return None
 
 
+MAC_LTX_MIN_GB = 64
+
+
 def _restore(args) -> int:
     problem = _gpu_problem()
     if problem:
@@ -337,7 +340,11 @@ def _restore(args) -> int:
     from kukkiri.weights import is_ltx
 
     backend = pick()
-    mlx = backend is Device.MPS and is_ltx(version)
+    ltx_backend = getattr(args, "ltx_backend", "mlx")
+    mlx = backend is Device.MPS and is_ltx(version) and ltx_backend == "mlx"
+    if ltx_backend == "mps" and (backend is not Device.MPS or not is_ltx(version)):
+        print("error: --ltx-backend mps requires kiyo-ltx on Apple Silicon", file=sys.stderr)
+        return 1
     if backend is Device.CPU and (getattr(args, "vr", None) or is_ltx(version)):
         print(f"error: {'VR' if getattr(args, 'vr', None) else args.model} needs an NVIDIA, AMD or Apple GPU; use {MODELS[0]} "
               "without --vr on this machine", file=sys.stderr)
@@ -349,6 +356,19 @@ def _restore(args) -> int:
             print(f"error: {issue}", file=sys.stderr)
             return 1
         print("kiyo-ltx on Apple GPU (experimental MLX)", file=sys.stderr)
+    elif backend is Device.MPS and is_ltx(version):
+        installed = _ram_gb()
+        if installed is not None and 0 < installed < MAC_LTX_MIN_GB:
+            print(f"error: {args.model} on a Mac needs {MAC_LTX_MIN_GB} GB of memory (this one has {installed:.0f} GB); "
+                  f"use {MODELS[0]} instead", file=sys.stderr)
+            return 1
+        if getattr(args, "vr", None):
+            print("error: VR requires the MLX backend on a Mac", file=sys.stderr)
+            return 1
+        if args.full_frame:
+            print("error: --full-frame does not work on a Mac yet", file=sys.stderr)
+            return 1
+        print(f"note: {args.model} on Apple Silicon is experimental and slow (about 1 restored frame a second)", file=sys.stderr)
     elif is_ltx(version):
         import torch
 
@@ -404,10 +424,10 @@ def _restore(args) -> int:
         except custom.Unfit as e:
             print(f"error: {found.folder}: {e}", file=sys.stderr)
             return 1
-    if missing(weights, version):
+    if missing(weights, version, ltx_backend=ltx_backend):
         print(f"getting the {args.model} model weights ready in {weights}", file=sys.stderr)
         try:
-            download(weights, log=lambda m: print(m, file=sys.stderr), version=version)
+            download(weights, log=lambda m: print(m, file=sys.stderr), version=version, ltx_backend=ltx_backend)
         except Exception as e:
             print(f"error: could not download the weights: {e}", file=sys.stderr)
             return 1
@@ -741,6 +761,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          ltx=is_ltx(version), version=version, max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
                          bitrate_factor=QUALITY[getattr(args, "quality", "same")], bitrate=getattr(args, "bitrate", None),
+                         ltx_backend=getattr(args, "ltx_backend", "mlx"),
                          ltx_strength=1.0 if getattr(args, "ltx_strength", None) is None else args.ltx_strength,
                          custom_lora=getattr(args, "custom_lora", None), custom_detector=getattr(args, "custom_detector", None),
                          ltx_min_size=getattr(args, "ltx_min_size", LTX_MIN_SIZE_PCT) / 100)
@@ -1153,6 +1174,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--sensitivity", choices=list(SENSITIVITY), default="normal",
                    help="how readily mosaics are detected: high also finds faint or small ones, low makes fewer "
                    "false detections (ignored with --threshold)")
+    r.add_argument("--ltx-backend", choices=("mlx", "mps"), default="mlx",
+                   help="Apple Silicon kiyo-ltx backend (default: mlx, mps requires 64 GB of memory)")
     r.add_argument("--ltx-strength", type=_strength, default=1.0, metavar="S", help="kiyo-ltx: how strongly its "
                    "restoration training applies (default 1.0; 0.7 to 1.2 recommended). Lower invents less detail "
                    "but restores less firmly; other values download a 1.3 GB file once")
@@ -1231,6 +1254,8 @@ def main(argv: list[str] | None = None) -> None:
     d = sub.add_parser("download-weights", help="download and verify the model weights")
     d.add_argument("dest", nargs="?", help="weights directory (default: KUKKIRI_WEIGHTS or a per-user folder)")
     d.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
+    d.add_argument("--ltx-backend", choices=("mlx", "mps"), default="mlx",
+                   help="Apple Silicon kiyo-ltx backend (default: mlx, mps requires 64 GB of memory)")
     d.add_argument("--base-url", help="download location, if not the default")
     d.add_argument("--detector", metavar="|".join(DETECTOR_NAMES), help="restore detector every model finds mosaics "
                    f"with (default: KUKKIRI_DETECTOR or {DEFAULT_DETECTOR}; v1: the one each model shipped with)")
@@ -1325,7 +1350,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             version = version_of(args.model)
             dest = Path(args.dest) if args.dest else default_dir(version)
-            download(dest, args.base_url, log=lambda m: print(m, file=sys.stderr), version=version, repair=True)
+            download(dest, args.base_url, log=lambda m: print(m, file=sys.stderr), version=version, repair=True, ltx_backend=args.ltx_backend)
         except Exception as e:
             print(f"error: {e}", file=sys.stderr)
             sys.exit(1)

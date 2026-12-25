@@ -29,9 +29,13 @@ def _model_files(weights, cfg):
     names = ("detector.safetensors", "detector.json") if (detector / "detector.safetensors").is_file() else ("detector.pth",)
     paths = [restorer_weights(weights), *(detector / name for name in names)]
     if cfg.ltx:
-        paths.extend(ltx_paths(weights, cfg.version))
+        transformer, vae, prompt = ltx_paths(weights, cfg.version)
+        paths.extend((transformer, prompt))
         paths.append(lora_path(weights, cfg.version))
-        paths.extend(mlx_codec_dir(weights) / name for name in MLX_VAE)
+        if cfg.ltx_backend == "mps":
+            paths.append(vae)
+        else:
+            paths.extend(mlx_codec_dir(weights) / name for name in MLX_VAE)
     return {str(p.resolve()): [p.stat().st_size, p.stat().st_mtime_ns] for p in paths if p.is_file()}
 
 

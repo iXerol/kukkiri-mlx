@@ -1,4 +1,4 @@
-# Patch files
+# Patch files (alpha)
 
 A patch file holds only what a restore changed: the restored areas, not the whole video. It is small (about 1.5 MB for
 30 seconds of 1080p, a few percent of the restored video), and with the same original video anyone can rebuild the
@@ -11,7 +11,8 @@ kukkiri restore movie.mp4 --patch
 ```
 
 Next to the restored video (`movie.kukkiri-<model>.mp4`) this also writes `movie.kukkiri-<model>.patch.mkv`.
-A patch that fails is not written; the restore itself still finishes.
+A patch that fails is not written; the restore itself still finishes. `KUKKIRI_PATCH_QUALITY` sets the quality of the
+patch's picture (x264's CRF; by default 18 below 720p and 24 from 720p up; lower is sharper and bigger).
 
 ## Apply one
 
