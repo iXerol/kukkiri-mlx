@@ -1,16 +1,27 @@
 # macOS releases
 
-Run **Actions → macOS release → Run workflow** for an ad hoc test ZIP. This
-uses no Apple credentials. The single macOS job runs the CLI and Qt checks,
-builds and smoke-tests the app, then uploads the ZIP as a workflow artifact.
-Download the artifact and extract it with Archive Utility or `ditto -x -k`
-to preserve the bundle.
+The [release workflow](../../.github/workflows/macos-release.yml) builds the Qt app on
+`ubuntu-latest`. Zig compiles the C launcher using its Darwin libc support. The build
+selects macOS ARM64 Python wheels, stages FFmpeg through the pinned Homebrew helper
+from [macos-cross-action](https://github.com/ShintoKosei/macos-cross-action), and
+rewrites library paths with LLVM. This path does not download Xcode or an Apple SDK.
 
-Publishing a GitHub Release on this fork builds the app, runs the same checks,
-signs it, submits it through the Apple Notary API, staples the accepted ticket,
-checks Gatekeeper, verifies the signature, smoke-tests the packaged app and
-attaches `Kukkiri-MLX-macOS-arm64.zip` to the release. These steps run in order
-on one macOS runner. The upload will not overwrite an existing asset.
+Use **Actions → macOS release → Run workflow** for an ad hoc build without Apple
+credentials. Download the `macOS-arm64` artifact and extract the app ZIP using
+Archive Utility or `ditto -x -k` to preserve the bundle.
+
+Publishing a GitHub Release on this fork signs the bundle with Developer ID,
+submits it through the Apple Notary API, staples the accepted ticket and attaches
+`Kukkiri-MLX-macOS-arm64.zip`. Existing assets are never overwritten.
+
+The [verification workflow](../../.github/workflows/macos-verify.yml) runs separately
+on `macos-latest` after successful distribution or manual builds. It uses the original
+commit and downloads the same ZIP by run ID. It verifies the signature, checks the
+stapled ticket and Gatekeeper for releases, smoke-tests the extracted app, and runs
+the CLI and Qt test suite. A queued or failed check does not delay publication or
+withdraw an existing release. Check **Actions → macOS verification** separately.
+Keep this workflow on the default branch to receive `workflow_run` events.
+Artifacts are retained for seven days.
 
 ## Signing setup
 
@@ -32,7 +43,7 @@ Keep the private key, export password and Apple credentials out of the repositor
 Create a dedicated [App Store Connect Team API Key](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api)
 for notarization. Team keys apply across the team's apps. Give the key only the
 role needed for submission. The API key authenticates the Apple Notary API. The signing
-certificate and private key are still required for codesign.
+certificate and private key are still required for rcodesign.
 Run the following from this repository locally.
 
 ```sh
@@ -44,8 +55,8 @@ gh secret set ASC_ISSUER_ID
 gh secret set ASC_PRIVATE_KEY < /path/to/AuthKey.p8
 ```
 
-The workflow uses a temporary keychain on a fresh hosted runner and the built-in
-GitHub token to attach the release asset. The Developer ID build uses the hardened
+The signing job checks the certificate team and uses a temporary private directory
+for the signing identity. Only the publish job has write access to release assets. The Developer ID build uses the hardened
 runtime and grants the JIT entitlement to the app launcher and bundled Python worker.
 The hosted smoke test checks the Qt UI, CLI and oneDNN CPU execution when available.
 Test MLX inference separately on Apple Silicon before publishing.
