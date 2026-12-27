@@ -15,9 +15,9 @@ PROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 def release_version() -> str:
     tag = os.getenv("RELEASE_TAG")
     if tag:
-        release = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+)(?:-beta\.[1-9][0-9]*)?", tag)
+        release = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+)(?:-(?:alpha|beta)\.[1-9][0-9]*)?", tag)
         if release is None:
-            raise ValueError("Expected a release tag like v1.2.3 or v1.2.3-beta.1")
+            raise ValueError("Expected a release tag like v1.2.3, v1.2.3-alpha.1 or v1.2.3-beta.1")
         return release.group(1)
     return tomllib.loads(PROJECT.read_text())["project"]["version"]
 

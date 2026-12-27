@@ -46,6 +46,7 @@ jobs:
           pytest_args=(
             tests/test_mac_worker.py
             tests/test_mac_bootstrap.py
+            tests/test_runtime_package.py
             tests/test_restore_integrity.py::test_initial_check_only_sees_keyframes_in_requested_section
             tests/test_restore_integrity.py::test_explicit_skip_bypasses_section_check
             tests/test_{when_done,update_check,queue_order,weights_folder,profiles,setup_options}.py
