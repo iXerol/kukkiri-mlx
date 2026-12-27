@@ -15,6 +15,7 @@ def card(monkeypatch):
         monkeypatch.delenv(k)
 
     def set_card(gb: float, windows_ram: float | None = None) -> None:
+        monkeypatch.setenv("KUKKIRI_DEVICE", "cuda")
         monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: types.SimpleNamespace(total_memory=int(gb * 2**30)))
         monkeypatch.setattr(remaster, "_windows_ram_gb", lambda: windows_ram)
 
