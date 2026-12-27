@@ -162,7 +162,7 @@ private struct LTXOptionsView: View {
     VStack(spacing: 12) {
       OptionRow(
         title: "LTX backend",
-        help: "MPS requires 64 GB of unified memory and a flat video. MLX supports VR."
+        help: "MPS requires 36 GB of unified memory and a flat video. MLX supports VR."
       ) {
         Picker("LTX backend", selection: Binding(
           get: { options.ltxBackend ?? .mlx },
@@ -170,12 +170,12 @@ private struct LTXOptionsView: View {
         )) {
           Text("MLX").tag(LTXBackend.mlx)
           Text("MPS").tag(LTXBackend.mps)
-            .disabled(ProcessInfo.processInfo.physicalMemory < 64 * (1 << 30) || options.vr != .flat)
+            .disabled(ProcessInfo.processInfo.physicalMemory < 36 * (1 << 30) || options.vr != .flat)
         }
         .labelsHidden()
       }
-      if options.usesMPS && ProcessInfo.processInfo.physicalMemory < 64 * (1 << 30) {
-        Text("MPS requires 64 GB of unified memory. Choose MLX on this Mac.")
+      if options.usesMPS && ProcessInfo.processInfo.physicalMemory < 36 * (1 << 30) {
+        Text("MPS requires 36 GB of unified memory. Choose MLX on this Mac.")
           .foregroundStyle(.secondary)
       }
       OptionRow(

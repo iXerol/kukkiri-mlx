@@ -43,7 +43,9 @@ class Int8Linear(torch.nn.Module):
         if rows.shape[0] > self.ROWS:
             y = torch.cat([self.forward(part) for part in rows.split(self.ROWS)])
             return y.reshape(*x.shape[:-1], self.out_features)
-        if rows.shape[0] <= 16:
+        if rows.device.type == "mps":
+            y = torch._weight_int8pack_mm(rows, self.weight, self.weight_scale.to(rows.dtype))
+        elif rows.shape[0] <= 16:
             y = rows.float() @ (self.weight.float() * self.weight_scale[:, None]).t()
         else:
             s = rows.abs().amax(-1, keepdim=True).float().clamp_min(1e-8) / 127.0
@@ -492,7 +494,7 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
     if not mapped and _nvfp4(device):
         _to_nvfp4(state, device)
         logger.info("kiyo-ltx: 4-bit weights (NVFP4)")
-    if device.type == "mps":
+    if device.type == "mps" and not hasattr(torch, "_weight_int8pack_mm"):
         _dequantize(state)
     for name, mod in list(model.named_modules()):
         if isinstance(mod, torch.nn.Linear) and f"{name}.weight_scale" in state:

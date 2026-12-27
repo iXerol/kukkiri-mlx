@@ -17,7 +17,7 @@ struct Request: Codable, Equatable {
   }
 
   var valid: Bool {
-    (!options.usesMPS || (options.vr == .flat && ProcessInfo.processInfo.physicalMemory >= 64 * (1 << 30)))
+    (!options.usesMPS || (options.vr == .flat && ProcessInfo.processInfo.physicalMemory >= 36 * (1 << 30)))
       && Self.validFolder(directory) && startTime != nil && (end.isEmpty || !duration.isEmpty)
   }
 

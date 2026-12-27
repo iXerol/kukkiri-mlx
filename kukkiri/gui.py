@@ -786,7 +786,7 @@ class MainWindow(QMainWindow):
                                                  [v for v in (8, 12, 16, 24, 32, 48) if v < card_gb - 0.5], "GB"),
                                                 (self.ram_limit, "ram_limit", "All (default)",
                                                  [v for v in (16, 24, 32, 48, 64) if v < pc_gb - 0.5], "GB"),
-                                                (self.gpu_time, "gpu_time", "100% (default)", [75, 50, 25], "%")):
+                                                (self.gpu_time, "gpu_time", "100% (default)", [90, 75, 50, 25], "%")):
             box.addItem(tr(default), "")
             self._t(lambda text, b=box: b.setItemText(0, text), default)
             for v in values:

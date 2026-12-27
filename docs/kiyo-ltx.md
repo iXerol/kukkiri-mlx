@@ -92,7 +92,7 @@ kukkiri restore input.mp4 --model kiyo-ltx-v1.2 --ltx-strength 0.9
 Choose **LTX Restoration → LTX backend** in the native app or use
 `--ltx-backend mlx` (default) or `--ltx-backend mps` with `restore` and
 `download-weights`. MPS uses the upstream PyTorch implementation and requires
-at least 64 GB of installed unified memory. It supports flat video only.
+at least 36 GB of installed unified memory. It supports flat video only.
 Use MLX for VR and `--full-frame`. Both backends share the transformer,
 prompt and adapter files. MPS downloads the combined PyTorch VAE.
 

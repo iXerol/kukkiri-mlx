@@ -53,7 +53,7 @@ python -m pip install .
 For **kiyo-ltx**, follow the [MLX setup guide](docs/kiyo-ltx.md#apple-silicon-experimental)
 in the same virtual environment. It installs the MLX extra and pins
 [`ltx-core-mlx` from xocialize/ltx-2-mlx](https://github.com/xocialize/ltx-2-mlx/tree/c952c8f601e4fc5371d91b609ef5e0d85ba23751/packages/ltx-core-mlx).
-For the optional [PyTorch MPS backend](docs/kiyo-ltx.md#apple-silicon-backends), use a Mac with at least 64 GB of unified memory.
+For the optional [PyTorch MPS backend](docs/kiyo-ltx.md#apple-silicon-backends), use a Mac with at least 36 GB of unified memory.
 The fork loads kukkiri's Transformer and prompt weights directly and uses the split
 video VAE from [mlx-community/ltx-2.5-mlx](https://huggingface.co/mlx-community/ltx-2.5-mlx).
 

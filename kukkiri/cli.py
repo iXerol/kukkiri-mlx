@@ -316,7 +316,7 @@ def _gpu_problem() -> str | None:
     return None
 
 
-MAC_LTX_MIN_GB = 64
+MAC_LTX_MIN_GB = 36
 
 
 def _restore(args) -> int:
@@ -1175,7 +1175,7 @@ def main(argv: list[str] | None = None) -> None:
                    help="how readily mosaics are detected: high also finds faint or small ones, low makes fewer "
                    "false detections (ignored with --threshold)")
     r.add_argument("--ltx-backend", choices=("mlx", "mps"), default="mlx",
-                   help="Apple Silicon kiyo-ltx backend (default: mlx, mps requires 64 GB of memory)")
+                   help=f"Apple Silicon kiyo-ltx backend (default: mlx, mps requires {MAC_LTX_MIN_GB} GB of memory)")
     r.add_argument("--ltx-strength", type=_strength, default=1.0, metavar="S", help="kiyo-ltx: how strongly its "
                    "restoration training applies (default 1.0; 0.7 to 1.2 recommended). Lower invents less detail "
                    "but restores less firmly; other values download a 1.3 GB file once")
@@ -1255,7 +1255,7 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("dest", nargs="?", help="weights directory (default: KUKKIRI_WEIGHTS or a per-user folder)")
     d.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
     d.add_argument("--ltx-backend", choices=("mlx", "mps"), default="mlx",
-                   help="Apple Silicon kiyo-ltx backend (default: mlx, mps requires 64 GB of memory)")
+                   help=f"Apple Silicon kiyo-ltx backend (default: mlx, mps requires {MAC_LTX_MIN_GB} GB of memory)")
     d.add_argument("--base-url", help="download location, if not the default")
     d.add_argument("--detector", metavar="|".join(DETECTOR_NAMES), help="restore detector every model finds mosaics "
                    f"with (default: KUKKIRI_DETECTOR or {DEFAULT_DETECTOR}; v1: the one each model shipped with)")

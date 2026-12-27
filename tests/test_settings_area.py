@@ -29,3 +29,14 @@ def test_advanced_scrolls_in_a_short_window_and_the_wheel_changes_no_setting(tmp
                                               Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
     assert w.ltx_strength.value() == before and area.verticalScrollBar().value() > 0
     w.close()
+
+
+def test_gpu_time_offers_90_percent(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    w = gui.MainWindow()
+    values = [w.gpu_time.itemData(i) for i in range(w.gpu_time.count())]
+    assert values[0] == "" and "90" in values and values.index("90") < values.index("75")

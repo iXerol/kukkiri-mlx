@@ -258,7 +258,10 @@ class _PacketMuxer:
                 options["video_track_timescale"] = str(timeline.clock)
             out = av.open(str(output) if isinstance(output, Path) else output, "w", format="mp4", options=options)
             files.append(out)
-            ain = av.open(str(src))
+            try:
+                ain = av.open(str(src), metadata_errors="replace")
+            except TypeError:
+                ain = av.open(str(src))
             files.append(ain)
 
             def streams(o) -> tuple:

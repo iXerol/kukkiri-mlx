@@ -625,3 +625,26 @@ def test_an_audio_packet_repeating_the_previous_timestamp_does_not_stop_the_mux(
                           str(tmp_path / "o.mp4")], capture_output=True, text=True, check=True).stdout.split()
     durations = dict(line.split(",") for line in out)
     assert abs(float(durations["video"]) - 4) < 0.1 and abs(float(durations["audio"]) - 4) < 0.1
+
+
+def test_a_source_tag_that_is_not_utf8_does_not_stop_the_mux(tmp_path):
+    import av
+
+    clean = _source(tmp_path / "clean.mp4", 2, ["-c:a", "aac"])
+    src = tmp_path / "src.mkv"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(clean), "-c", "copy",
+                    "-metadata:s:a:0", "title=QXQXQXQXQXQXQXQXQXQX", str(src)], check=True)
+    raw = src.read_bytes()
+    at = raw.index(b"QXQXQXQXQXQXQXQXQXQX") + 8
+    src.write_bytes(raw[:at] + b"\x8f\x8e\x8d" + raw[at + 3:])
+    if int(av.__version__.split(".")[0]) < 19:
+        with pytest.raises(UnicodeDecodeError):
+            av.open(str(src)).close()
+    data = _raw(clean, tmp_path / "v.h264")
+    m = LiveMuxer(src, tmp_path / "o.mp4", 25.0, 2.0)
+    m.stdin.write(data)
+    m.close()
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0",
+                          str(tmp_path / "o.mp4")], capture_output=True, text=True, check=True).stdout.split()
+    durations = dict(line.split(",") for line in out)
+    assert abs(float(durations["video"]) - 2) < 0.1 and abs(float(durations["audio"]) - 2) < 0.1

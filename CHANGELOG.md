@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.19.8
+
+### Improvements
+
+- kiyo-ltx on Apple Silicon keeps its 8-bit weights: it now needs a Mac with 36 GB of memory instead of 64, at the same speed (thanks to @Shuichi346 for the idea, [#76](https://github.com/treehog2/kukkiri/issues/76))
+- GPU time can also be set to 90% in the app (Advanced): on some AMD GPUs it keeps long kiyo-ltx restores from resetting the graphics driver ([#103](https://github.com/treehog2/kukkiri/issues/103))
+
+### Fixes
+
+- A video whose tags are not in UTF-8 (a title in Shift-JIS, for example) no longer fails at the end of the restore with "mux failed" (thanks to @green3031 for the analysis, [#100](https://github.com/treehog2/kukkiri/issues/100))
+
 ## 0.19.7
 
 ### New
