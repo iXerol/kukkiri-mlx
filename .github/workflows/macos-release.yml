@@ -107,3 +107,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh release upload "$RELEASE_TAG" Kukkiri-MLX-macOS-arm64.zip
+
+  dispatch-verification:
+    if: >-
+      always() && needs.package.result == 'success' &&
+      (needs.publish.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped'))
+    needs: [package, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start macOS verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_RUN_ID: ${{ github.run_id }}
+          SIGNED: ${{ github.event_name == 'release' }}
+        run: |
+          gh workflow run macos-verify.yml --ref "$DEFAULT_BRANCH" \
+            -f source_run_id="$SOURCE_RUN_ID" -f source_sha="$SOURCE_SHA" -f signed="$SIGNED"

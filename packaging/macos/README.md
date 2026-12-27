@@ -14,13 +14,13 @@ Publishing a GitHub Release on this fork signs the bundle with Developer ID,
 submits it through the Apple Notary API, staples the accepted ticket and attaches
 `Kukkiri-MLX-macOS-arm64.zip`. Existing assets are never overwritten.
 
-The [verification workflow](../../.github/workflows/macos-verify.yml) runs separately
+The [verification workflow](../../.github/workflows/macos-verify.yml) is dispatched separately
 on `macos-latest` after successful distribution or manual builds. It uses the original
 commit and downloads the same ZIP by run ID. It verifies the signature, checks the
 stapled ticket and Gatekeeper for releases, smoke-tests the extracted app, and runs
 the CLI and Qt test suite. A queued or failed check does not delay publication or
 withdraw an existing release. Check **Actions → macOS verification** separately.
-Keep this workflow on the default branch to receive `workflow_run` events.
+Keep this workflow on the default branch so the release job can dispatch it.
 Artifacts are retained for seven days.
 
 ## Signing setup
