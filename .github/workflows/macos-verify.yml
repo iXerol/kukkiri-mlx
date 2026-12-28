@@ -1,0 +1,69 @@
+name: macOS verification
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Source release workflow run ID
+        required: true
+        type: string
+      source_sha:
+        description: Source commit SHA
+        required: true
+        type: string
+      signed:
+        description: Whether the app has a Developer ID signature
+        required: true
+        type: boolean
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: macOS-arm64
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: archives
+      - name: Verify the distributed bundle
+        env:
+          SIGNED: ${{ inputs.signed }}
+        run: |
+          test "$(uname -m)" = arm64
+          mkdir dist
+          app="dist/Kukkiri MLX.app"
+          flags=()
+          if [[ "$SIGNED" = true ]]; then
+            ditto -x -k archives/Kukkiri-MLX-macOS-arm64-*.zip dist
+            mv archives/Kukkiri-Runtime-macOS-arm64-*.zip dist/
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose "$app"
+            flags+=(--signed)
+          else
+            ditto -x -k archives/macOS-arm64-adhoc-*.zip dist
+          fi
+          codesign --verify --deep --strict "$app"
+          bash packaging/macos/smoke.sh "${flags[@]}"
+      - name: Prepare test environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          brew install python@3.13 ffmpeg
+          "$(brew --prefix python@3.13)/bin/python3.13" -m venv .venv
+          source .venv/bin/activate
+          python -m pip install '.[mlx,ltx]' 'PySide6-Essentials>=6.8' psutil pytest cloudpickle
+          python -m pip install --no-deps torchaudio==2.11.0
+          bash packaging/macos/prepare.sh "$PWD/.venv/lib/python3.13/site-packages"
+      - name: Test CLI, Qt and native desktop behavior
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: bash packaging/macos/test.sh

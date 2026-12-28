@@ -26,7 +26,7 @@ def archive_name(version: str) -> str:
     return f"{ARCHIVE_PREFIX}-{version}.zip"
 
 
-def split_runtime(app: Path, version: str | None = None) -> None:
+def split_runtime(app: Path, version: str | None = None, *, portable: bool = False) -> None:
     version = version or release_version()
     archive = archive_name(version)
     resources = app / "Contents/Resources"
@@ -36,7 +36,11 @@ def split_runtime(app: Path, version: str | None = None) -> None:
         for name in ("bin", "lib"):
             (resources / name).rename(root / name)
         try:
-            subprocess.run(["ditto", "-c", "-k", "--norsrc", root, destination], check=True)
+            if portable:
+                # Keep Unix modes and symlinks when the Mac unpacks with ditto.
+                subprocess.run(["zip", "-qry", destination.resolve(), "bin", "lib"], cwd=root, check=True)
+            else:
+                subprocess.run(["ditto", "-c", "-k", "--norsrc", root, destination], check=True)
             with destination.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             info = {"digest": digest, "size": destination.stat().st_size, "archive": archive}

@@ -1,17 +1,54 @@
 # macOS releases
 
-Run **Actions → macOS release → Run workflow** for an ad hoc test ZIP. This
-uses no Apple credentials. The single macOS job runs the CLI, native queue and legacy Qt checks,
-builds and smoke-tests the app, then uploads the ZIP as a workflow artifact.
-Download the artifact and extract it with Archive Utility or `ditto -x -k`
-to preserve the bundle.
+The [release workflow](../../.github/workflows/macos-release.yml) assembles the
+Apple Silicon app on Ubuntu, stages macOS ARM64 CPython and wheels with uv, and
+relocates FFmpeg Homebrew bottles. A separate Linux job signs the runtime before
+recording its digest in the launcher.
 
-Publishing a GitHub Release on this fork builds the app, runs the same checks,
-signs it, submits it through the Apple Notary API, staples the accepted ticket,
-checks Gatekeeper, verifies the signature, smoke-tests the packaged app and
-attaches `Kukkiri-MLX-macOS-arm64-<version>.zip` and the separately signed and notarized
-`Kukkiri-Runtime-macOS-arm64-<version>.zip` to the release. These steps run in order
-on one macOS runner. The upload will not overwrite an existing asset.
+## Publish from a local Swift build
+
+To keep the release independent of macOS runner availability, compile the launcher
+on a Mac from the clean release commit. Push that commit first. Prepare release
+notes in a file outside the checkout and adjust the tag and branch below.
+
+```sh
+repo=iXerol/kukkiri-mlx
+tag=v0.3.0-alpha.3
+branch=release/0.3.0
+build=$(mktemp -d)
+swift build --package-path packaging/macos --scratch-path "$build" -c release --arch arm64
+launcher="$build/release/Kukkiri"
+gh release create "$tag" "$launcher" -R "$repo" --target "$(git rev-parse HEAD)" \
+  --draft --prerelease --title "Kukkiri MLX $tag" --notes-file /tmp/release-notes.md
+gh workflow run macos-release.yml -R "$repo" --ref "$branch" \
+  -f draft_tag="$tag" -f launcher_sha256="$(shasum -a 256 "$launcher" | cut -d' ' -f1)"
+```
+
+Ubuntu checks the draft target and launcher digest. After uploading both notarized
+archives, it removes the temporary launcher from the draft and publishes the release.
+Keep the draft private until the workflow finishes.
+
+For a release published directly on GitHub or a manual run without draft inputs,
+a macOS runner compiles only the launcher. Run **Actions → macOS release → Run workflow** to exercise the pipeline without
+Apple credentials. Download the `macOS-arm64` artifact and extract the ad hoc ZIP
+with Archive Utility or `ditto -x -k`. Keep the app and runtime ZIP together.
+
+Publishing a GitHub Release on this fork signs both components with Developer ID,
+submits both archives to Apple in parallel and staples the accepted ticket to the app.
+After both submissions succeed, the publish job attaches
+`Kukkiri-MLX-macOS-arm64-<version>.zip` and `Kukkiri-Runtime-macOS-arm64-<version>.zip`.
+Existing release assets are never overwritten.
+
+## Post-release verification
+
+The release workflow dispatches [macOS verification](../../.github/workflows/macos-verify.yml)
+on the release tag or manual build ref. Keep the workflow registered on the default
+branch. Verification checks out the originating commit and downloads the distribution
+ZIPs by run ID. Artifacts are retained for seven days.
+The macOS runner verifies signatures, checks Gatekeeper and the stapled ticket for releases,
+and smoke-tests the extracted app before running CLI, Qt and Swift tests.
+A queued or failed verification does not block publication or withdraw an existing release.
+Check **Actions → macOS verification** separately and rerun failed checks there.
 
 ## Signing setup
 
@@ -33,7 +70,7 @@ Keep the private key, export password and Apple credentials out of the repositor
 Create a dedicated [App Store Connect Team API Key](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api)
 for notarization. Team keys apply across the team's apps. Give the key only the
 role needed for submission. The API key authenticates the Apple Notary API. The signing
-certificate and private key are still required for codesign.
+certificate and private key are still required for rcodesign.
 Run the following from this repository locally.
 
 ```sh
@@ -45,8 +82,8 @@ gh secret set ASC_ISSUER_ID
 gh secret set ASC_PRIVATE_KEY < /path/to/AuthKey.p8
 ```
 
-The workflow uses a temporary keychain on a fresh hosted runner and the built-in
-GitHub token to attach the release asset. The Developer ID build uses the hardened
+The signing job checks the certificate team and uses a temporary private directory
+for the signing identity. The launcher and publish jobs need write access to read and update drafts. The verification dispatch job can start Actions runs. The Developer ID build uses the hardened
 runtime and grants the JIT entitlement to the app launcher and bundled Python worker.
 The hosted smoke test checks the SwiftUI app and bundled worker, CLI and oneDNN CPU execution when available.
 Test MLX inference separately on Apple Silicon before publishing.

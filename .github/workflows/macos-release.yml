@@ -1,123 +1,208 @@
 name: macOS release
 on:
   workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: Publish an existing draft targeting this commit (leave blank for ad hoc builds)
+        type: string
+      launcher_sha256:
+        description: SHA-256 of the Kukkiri executable attached to the draft
+        type: string
   release:
     types: [published]
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.draft_tag }}
 
 jobs:
-  macos:
-    if: github.event_name != 'release' || github.repository == 'iXerol/kukkiri-mlx'
-    runs-on: macos-latest
-    timeout-minutes: 120
+  launcher:
+    if: github.repository == 'iXerol/kukkiri-mlx' || (github.event_name == 'workflow_dispatch' && !inputs.draft_tag)
+    runs-on: ${{ inputs.draft_tag && 'ubuntu-latest' || 'macos-latest' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Retrieve local Swift build from the draft
+        if: inputs.draft_tag
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ inputs.launcher_sha256 }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-(alpha|beta)[.][1-9][0-9]*)?$ ]]
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          gh release view "$RELEASE_TAG" --json isDraft,targetCommitish |
+            jq -e '.isDraft and .targetCommitish == env.GITHUB_SHA'
+          gh release download "$RELEASE_TAG" --pattern Kukkiri --dir launcher
+          echo "$DIGEST  launcher/Kukkiri" | sha256sum -c -
+          file launcher/Kukkiri | grep 'Mach-O 64-bit' | grep arm64 | grep executable
+      - uses: actions/checkout@v7.0.1
+        if: "!inputs.draft_tag"
+        with:
+          persist-credentials: false
+      - name: Compile SwiftUI launcher
+        if: "!inputs.draft_tag"
+        run: |
+          swift build --package-path packaging/macos -c release --arch arm64
+          mkdir launcher
+          cp packaging/macos/.build/release/Kukkiri launcher/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: launcher
+          path: launcher/Kukkiri
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  build:
+    needs: launcher
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Prepare Apple Silicon runtime
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Resolve version
+        id: version
+        run: |
+          version=$(PYTHONPATH=packaging/macos python -c 'from runtime_package import release_version; print(release_version())')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: launcher
+          path: launcher
+      - name: Assemble ARM64 bundle
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(uname -m)" = arm64
-          brew install python@3.13 ffmpeg
-          "$(brew --prefix python@3.13)/bin/python3.13" -m venv .venv
-          .venv/bin/python -m pip install '.[mlx,ltx]' 'PySide6-Essentials>=6.8' psutil pytest boto3 'PyJWT[crypto]'
-          LTX=https://github.com/Lightricks/LTX-2/archive/f0f2f8607189c78a72420b2b63cb1975b5eca179.zip
-          .venv/bin/python -m pip install --no-deps torchaudio==2.11.0 cloudpickle \
-            "ltx-core @ $LTX#subdirectory=packages/ltx-core" "ltx-pipelines @ $LTX#subdirectory=packages/ltx-pipelines"
-          gh api repos/xocialize/ltx-2-mlx/tarball/c952c8f601e4fc5371d91b609ef5e0d85ba23751 > "$RUNNER_TEMP/core.tar.gz"
-          mkdir "$RUNNER_TEMP/core"
-          tar -xzf "$RUNNER_TEMP/core.tar.gz" -C "$RUNNER_TEMP/core" --strip-components=1
-          cp -R "$RUNNER_TEMP/core/packages/ltx-core-mlx/src/ltx_core_mlx" .venv/lib/python3.13/site-packages/
-          cp "$RUNNER_TEMP/core/LICENSE" .venv/lib/python3.13/site-packages/ltx_core_mlx/LICENSE
-      - name: Resolve version
-        id: version
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          version=$(.venv/bin/python -c 'import sys; sys.path.insert(0, "packaging/macos"); from runtime_package import release_version; print(release_version())')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Test CLI and desktop behavior
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          pytest_args=(
-            tests/test_mac_worker.py
-            tests/test_mac_bootstrap.py
-            tests/test_runtime_package.py
-            tests/test_restore_integrity.py::test_initial_check_only_sees_keyframes_in_requested_section
-            tests/test_restore_integrity.py::test_explicit_skip_bypasses_section_check
-            tests/test_{when_done,update_check,queue_order,weights_folder,profiles,setup_options}.py
-            tests/test_{apple_backend,mac_ltx_gate,ltx_mlx,ltx_shared_base,limits_budget,vr,sw_video,weights_root}.py
-            tests/test_mux.py::test_mac_mux_worker_can_report_large_errors_before_reading_input
-            tests/test_failures.py::test_health_lines_are_never_read_as_progress
-            tests/test_amd.py::test_the_apps_amd_meter_reads_the_largest_card
-          )
-          if ! ffmpeg -v error -f lavfi -i color=size=64x64:rate=30:duration=0.1 \
-            -c:v h264_videotoolbox -f null -; then
-            echo "VideoToolbox encoding is unavailable; skipping its round-trip test on this runner."
-            pytest_args+=(-k 'not test_read_and_write_keep_the_stored_colours')
-          fi
-          .venv/bin/python -m pytest -q "${pytest_args[@]}"
-          xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 \
-            packaging/macos/Native/Models/*.swift packaging/macos/Native/Services/*.swift packaging/macos/NativeTests.swift \
-            -o "$RUNNER_TEMP/NativeTests"
-          "$RUNNER_TEMP/NativeTests"
-          bash -n packaging/macos/sign-release.sh
-          bash -n packaging/macos/smoke.sh
-      - name: Build the macOS app
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: .venv/bin/python packaging/macos/build.py
-      - name: Smoke test the app
-        run: bash packaging/macos/smoke.sh
-      - name: Archive ad hoc app
-        if: github.event_name == 'workflow_dispatch'
-        run: ditto -c -k dist "macOS-arm64-adhoc-${{ steps.version.outputs.version }}.zip"
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm
+          python -m pip install uv==0.13.9 pillow
+          bash packaging/macos/cross-build.sh
+          tar -C dist -czf unsigned.tar.gz "Kukkiri MLX.app"
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name == 'workflow_dispatch'
         with:
-          name: macOS-arm64-adhoc
-          path: macOS-arm64-adhoc-${{ steps.version.outputs.version }}.zip
-          if-no-files-found: error
+          name: unsigned-arm64
+          path: unsigned.tar.gz
+          overwrite: true
           compression-level: 0
-          retention-days: 3
-      - name: Sign with Developer ID
-        if: github.event_name == 'release'
+          retention-days: 1
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: unsigned-arm64
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Prepare isolated signing tools
+        run: |
+          curl -fsSL --retry 3 -o rcodesign.tar.gz https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          echo 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rcodesign.tar.gz' | sha256sum -c -
+          mkdir dist tools
+          tar -xzf rcodesign.tar.gz --strip-components=1 -C tools
+          echo "$PWD/tools" >> "$GITHUB_PATH"
+          tar -xzf unsigned.tar.gz -C dist
+          python3 -m venv .venv
+          .venv/bin/python -m pip install boto3 'PyJWT[crypto]'
+      - name: Sign runtime and app
         env:
-          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: bash packaging/macos/sign-release.sh "macOS-arm64-signed-${{ steps.version.outputs.version }}.zip"
-      - name: Submit signed app for notarization
-        if: github.event_name == 'release'
+          MACOS_CERTIFICATE_BASE64: ${{ (github.event_name == 'release' || inputs.draft_tag) && secrets.MACOS_CERTIFICATE_BASE64 || '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ (github.event_name == 'release' || inputs.draft_tag) && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ (github.event_name == 'release' || inputs.draft_tag) && secrets.APPLE_TEAM_ID || '' }}
+        run: .venv/bin/python packaging/macos/cross-sign.py
+      - name: Notarize both archives and staple the app
+        if: (github.event_name == 'release' || inputs.draft_tag)
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
-          .venv/bin/python packaging/macos/notarize.py "dist/Kukkiri-Runtime-macOS-arm64-${{ steps.version.outputs.version }}.zip"
-          .venv/bin/python packaging/macos/notarize.py "macOS-arm64-signed-${{ steps.version.outputs.version }}.zip"
-      - name: Staple and verify notarized app
-        if: github.event_name == 'release'
+          (cd dist && zip -qry ../signed.zip "Kukkiri MLX.app")
+          .venv/bin/python packaging/macos/notarize.py "dist/Kukkiri-Runtime-macOS-arm64-$VERSION.zip" &
+          runtime=$!
+          .venv/bin/python packaging/macos/notarize.py signed.zip &
+          app=$!
+          status=0
+          wait "$runtime" || status=1
+          wait "$app" || status=1
+          test "$status" = 0
+          rcodesign staple "dist/Kukkiri MLX.app"
+      - name: Archive for distribution
         run: |
-          rm -rf "dist/Kukkiri MLX.app"
-          ditto -x -k "macOS-arm64-signed-${{ steps.version.outputs.version }}.zip" dist
-          xcrun stapler staple "dist/Kukkiri MLX.app"
-          xcrun stapler validate "dist/Kukkiri MLX.app"
-          spctl --assess --type execute --verbose "dist/Kukkiri MLX.app"
-          codesign --verify --deep --strict "dist/Kukkiri MLX.app"
-          bash packaging/macos/smoke.sh --signed
-      - name: Archive tested notarized app
-        if: github.event_name == 'release'
-        run: ditto -c -k --keepParent "dist/Kukkiri MLX.app" "Kukkiri-MLX-macOS-arm64-${{ steps.version.outputs.version }}.zip"
-      - name: Attach app to GitHub Release
-        if: github.event_name == 'release'
+          cd dist
+          if [[ -n "$RELEASE_TAG" ]]; then
+            zip -qry "../Kukkiri-MLX-macOS-arm64-$VERSION.zip" "Kukkiri MLX.app"
+            mv "Kukkiri-Runtime-macOS-arm64-$VERSION.zip" ..
+          else
+            zip -qry "../macOS-arm64-adhoc-$VERSION.zip" "Kukkiri MLX.app" "Kukkiri-Runtime-macOS-arm64-$VERSION.zip"
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macOS-arm64
+          path: '*-arm64-*.zip'
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    if: (github.event_name == 'release' || inputs.draft_tag)
+    needs: [build, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: macOS-arm64
+      - name: Attach archives to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" "dist/Kukkiri-Runtime-macOS-arm64-${{ steps.version.outputs.version }}.zip" "Kukkiri-MLX-macOS-arm64-${{ steps.version.outputs.version }}.zip"
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release upload "$RELEASE_TAG" "Kukkiri-Runtime-macOS-arm64-$VERSION.zip" "Kukkiri-MLX-macOS-arm64-$VERSION.zip"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            gh release delete-asset "$RELEASE_TAG" Kukkiri --yes
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi
+
+  dispatch-verification:
+    if: >-
+      always() && needs.package.result == 'success' &&
+      (needs.publish.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped'))
+    needs: [package, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start macOS verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_REF: ${{ env.RELEASE_TAG || github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_RUN_ID: ${{ github.run_id }}
+          SIGNED: ${{ env.RELEASE_TAG != '' }}
+        run: |
+          gh workflow run macos-verify.yml --ref "$SOURCE_REF" \
+            -f source_run_id="$SOURCE_RUN_ID" -f source_sha="$SOURCE_SHA" -f signed="$SIGNED"
