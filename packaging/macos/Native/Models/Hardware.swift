@@ -12,9 +12,14 @@ struct Hardware {
   private init() {
     let device = MTLCreateSystemDefaultDevice()
     name = device?.name ?? "—"
-    let families: [MTLGPUFamily] = [.apple11, .apple10, .apple9, .apple8, .apple7, .apple6]
-    if let supported = families.first(where: { device?.supportsFamily($0) == true }) {
-      family = "Apple \(supported.rawValue - MTLGPUFamily.apple1.rawValue + 1)"
+    // Probe Metal's consecutive Apple family IDs even on SDKs without the newest names.
+    let supported = (6...11).reversed().first { number in
+      guard let family = MTLGPUFamily(rawValue: MTLGPUFamily.apple1.rawValue + number - 1)
+      else { return false }
+      return device?.supportsFamily(family) == true
+    }
+    if let supported {
+      family = "Apple \(supported)"
     } else {
       family = "—"
     }
