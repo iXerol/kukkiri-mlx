@@ -19,9 +19,6 @@ if ! ffmpeg -v error -f lavfi -i color=size=64x64:rate=30:duration=0.1 \
   pytest_args+=(-k 'not test_read_and_write_keep_the_stored_colours')
 fi
 "${TEST_PYTHON:-.venv/bin/python}" -m pytest -q "${pytest_args[@]}"
-xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 \
-  packaging/macos/Native/Models/*.swift packaging/macos/Native/Services/*.swift packaging/macos/NativeTests.swift \
-  -o "$RUNNER_TEMP/NativeTests"
-"$RUNNER_TEMP/NativeTests"
+swift test --package-path packaging/macos
 bash -n packaging/macos/sign-release.sh
 bash -n packaging/macos/smoke.sh

@@ -86,4 +86,16 @@ The signing job checks the certificate team and uses a temporary private directo
 for the signing identity. The launcher and publish jobs need write access to read and update drafts. The verification dispatch job can start Actions runs. The Developer ID build uses the hardened
 runtime and grants the JIT entitlement to the app launcher and bundled Python worker.
 The hosted smoke test checks the SwiftUI app and bundled worker, CLI and oneDNN CPU execution when available.
+
+Run the Swift tests from the repository root with `swift test --package-path packaging/macos`.
+The optional restore test uses the packaged worker, Python and FFmpeg. Set
+`KUKKIRI_DIST` to the directory containing the app and runtime ZIP (default `dist`)
+and point `KUKKIRI_TEST_RESTORE_WEIGHTS` at local kiyo-v4 and detector weights.
+The test restores one second of the mosaicked strawberry demo and checks that the
+worker reports 24 restored frames and that all 24 frames decode.
+
+```sh
+KUKKIRI_TEST_RESTORE_WEIGHTS=/path/to/weights swift test --package-path packaging/macos --filter RestoreTests
+```
+
 Test MLX inference separately on Apple Silicon before publishing.

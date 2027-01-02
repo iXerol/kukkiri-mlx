@@ -9,7 +9,7 @@ struct RuntimePackage: Decodable, Sendable {
   let url: String?
 
   static let resources = Bundle.main.resourceURL!
-  static func load() throws -> Self? {
+  static func load(resources: URL = Self.resources) throws -> Self? {
     let file = resources.appending(path: "Runtime.plist")
     guard FileManager.default.fileExists(atPath: file.path) else { return nil }
     return try PropertyListDecoder().decode(Self.self, from: Data(contentsOf: file))
@@ -26,7 +26,9 @@ struct RuntimePackage: Decodable, Sendable {
       path: digest)
   }
 
-  func install() async throws -> URL {
+  func install(archiveDirectory: URL? = nil, cache: URL? = nil) async throws -> URL {
+    let adjacent = archiveDirectory?.appending(path: archive) ?? self.adjacent
+    let destination = cache?.appending(path: digest) ?? self.destination
     let fm = FileManager.default
     if fm.isExecutableFile(atPath: destination.appending(path: "bin/python3").path) {
       return destination

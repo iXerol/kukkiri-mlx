@@ -72,12 +72,11 @@ final class Worker {
   private let input = Pipe()
   private let output = Pipe()
 
-  init(_ command: WorkerCommand, runtime: WorkerRuntime) {
-    let root = Bundle.main.resourceURL!
+  init(_ command: WorkerCommand, runtime: WorkerRuntime, resources: URL = RuntimePackage.resources) {
     let python = runtime.python
     var env = ProcessInfo.processInfo.environment
     env["PYTHONHOME"] = runtime.home?.path
-    env["PYTHONPATH"] = root.appending(path: "worker").path
+    env["PYTHONPATH"] = resources.appending(path: "worker").path
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONSAFEPATH"] = "1"
