@@ -132,7 +132,10 @@ def _canvas_gpu(frames_idx: list[int], frames, size: int, rects: list[Box], s: f
         if not isinstance(f, torch.Tensor):
             f = torch.from_numpy(np.ascontiguousarray(f))
             f = f.cuda() if pick() is Device.CUDA else f
-        crop = f[y0:y1, x0:x1].permute(2, 0, 1)[None].float()
+        crop = f[y0:y1, x0:x1]
+        if getattr(frames, "host", False) and not crop.is_cuda:
+            crop = crop.cuda()
+        crop = crop.permute(2, 0, 1)[None].float()
         if s < 1:
             crop = F.interpolate(crop, size=(th, tw), mode="area")
         else:

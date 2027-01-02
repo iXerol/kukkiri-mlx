@@ -411,6 +411,8 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
         nonlocal nxt
         while nxt < source.frontier and pending[nxt] == 0:
             f = frames[nxt]
+            if isinstance(f, torch.Tensor) and not f.is_cuda and torch.cuda.is_available():
+                f = f.to(device)
             if isinstance(f, torch.Tensor):
                 cuda_record(f)
             t0 = _time.time()

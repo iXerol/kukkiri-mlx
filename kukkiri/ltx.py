@@ -59,6 +59,155 @@ class Int8Linear(torch.nn.Module):
         return y.reshape(*x.shape[:-1], self.out_features)
 
 
+class DequantizedInt8Linear(Int8Linear):
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.weight.float().mul_(self.weight_scale[:, None])
+        parts = x.reshape(-1, x.shape[-1]).split(self.ROWS)
+        y = self._product(parts[0], w) if len(parts) == 1 else torch.cat([self._product(part, w) for part in parts])
+        return y.reshape(*x.shape[:-1], self.out_features)
+
+    def _product(self, rows: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+        y = rows.float() @ w.t()
+        if self.lora_a is not None:
+            y = y + (rows.to(self.lora_a.dtype) @ self.lora_a.t() @ self.lora_b.t()).float() * self.lora_scale
+        y = y.to(rows.dtype)
+        if self.bias is not None:
+            y = y + self.bias
+        return y
+
+
+class RocblasInt8Linear(Int8Linear):
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        rows = x.reshape(-1, x.shape[-1])
+        if rows.shape[0] > self.ROWS or rows.shape[0] <= 16:
+            return super().forward(x)
+        from kukkiri.rocblas import int8_mm
+
+        s = rows.abs().amax(-1, keepdim=True).float().clamp_min(1e-8) / 127.0
+        q = (rows.float() / s).round().clamp(-127, 127).to(torch.int8)
+        y = int8_mm(q, self.weight).float() * s * self.weight_scale
+        if self.lora_a is not None:
+            y = y + (rows.to(self.lora_a.dtype) @ self.lora_a.t() @ self.lora_b.t()).float() * self.lora_scale
+        y = y.to(x.dtype)
+        if self.bias is not None:
+            y = y + self.bias
+        return y.reshape(*x.shape[:-1], self.out_features)
+
+
+RDNA2 = ("gfx1030", "gfx1031", "gfx1032")
+INT8_GEMM_CHECKED = RDNA2
+INT8_CHECK_TIMEOUT_S = 180
+INT8_CHECK_MARK = "KUKKIRI_INT8="
+INT8_CHECK_CODE = """
+import sys, torch
+dev, stage = torch.device(sys.argv[1]), sys.argv[2]
+
+def same(y, x, w):
+    return torch.equal(y.cpu().double(), x.double() @ w.double().t())
+
+def int_mm():
+    x = (torch.arange(64 * 1024) %% 255 - 127).to(torch.int8).reshape(64, 1024)
+    w = (torch.arange(256 * 1024) * 7 %% 255 - 127).to(torch.int8).reshape(256, 1024)
+    return "ok" if same(torch._int_mm(x.to(dev), w.to(dev).t()), x, w) else "wrong result"
+
+# whether y == x w^T without the whole product on the CPU: exactly on `rows` sampled rows, and on all of it projected
+# on random integer vectors r (y r == x (w^T r); a wrong y passes one vector with probability at most
+# 1 / (2 spread + 1)). Integers throughout, computed in float64 (BLAS, several times faster than int64 on the CPU),
+# which holds every integer and partial sum below 2**53 exactly
+def projected(y, x, w, g, vectors=4, spread=16, rows=256):
+    y = y.cpu()
+    m, k = x.shape
+    n = w.shape[0]
+    assert k * 127 * 127 * n * spread < 2**53  # the largest sum either side can reach: exact in float64
+    r = torch.randint(-spread, spread + 1, (n, vectors), generator=g).double()
+    if not torch.equal(y.double() @ r, x.double() @ (w.double().t() @ r)):
+        return False
+    pick = torch.randperm(m, generator=g)[:rows]
+    return same(y[pick], x[pick], w)
+
+def rocblas():
+    sys.path.insert(0, sys.argv[3])
+    from kukkiri.rocblas import int8_mm
+    g = torch.Generator().manual_seed(0)
+    for m, k, n in ((1000, 4096, 4096), (200, 4096, 16384), (200, 16384, 4096), (37, 4096, 4096), (6656, 4096, 16384)):
+        x = torch.randint(-127, 128, (m, k), generator=g, dtype=torch.int8)
+        w = torch.randint(-127, 128, (n, k), generator=g, dtype=torch.int8)
+        y = int8_mm(x.to(dev), w.to(dev))
+        if not (same(y, x, w) if m * n <= 2**24 else projected(y, x, w, g)):
+            return f"wrong result ({m} x {k} x {n})"
+    return "ok"
+
+try:
+    out = {"int_mm": int_mm, "rocblas": rocblas}[stage]()
+except Exception as e:
+    text = str(e).strip()
+    oom = isinstance(e, torch.OutOfMemoryError) or "out of memory" in text or "OUT_OF_MEMORY" in text
+    out = "oom" if oom else "error: " + (text.splitlines()[-1][:200] if text else type(e).__name__)
+print(%r + out, flush=True)
+""" % INT8_CHECK_MARK
+_INT8_GEMM: dict[str, tuple[str, str]] = {}
+
+
+def _gpu_arch(device: torch.device) -> str:
+    if device.type != "cuda" or not rocm():
+        return ""
+    return (getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "").split(":")[0]
+
+
+def _int8_check_stage(key: str, stage: str) -> str:
+    import subprocess
+
+    package_parent = str(Path(__file__).resolve().parents[1])
+    safe = ["-P"] if sys.version_info >= (3, 11) else []
+    try:
+        run = subprocess.run([sys.executable, *safe, "-c", INT8_CHECK_CODE, key, stage, package_parent],
+                             capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                             timeout=INT8_CHECK_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return f"the check took over {INT8_CHECK_TIMEOUT_S} s"
+    except OSError as e:
+        return f"the check did not start: {e}"
+    at = run.stdout.rfind(INT8_CHECK_MARK)
+    if at >= 0:
+        found = (run.stdout[at + len(INT8_CHECK_MARK):].splitlines() or [""])[0].strip()
+        if found == "oom":
+            raise torch.OutOfMemoryError("out of GPU memory checking its INT8 matrix products")
+        return found
+    last = (run.stderr.strip().splitlines() or [""])[-1][:200]
+    return f"the check exited with code {run.returncode}" + (f": {last}" if last else "")
+
+
+def _int8_check(device: torch.device) -> tuple[str, str]:
+    if device.type == "cuda" and device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    key = str(device)
+    if key not in _INT8_GEMM:
+        int_mm = _int8_check_stage(key, "int_mm")
+        _INT8_GEMM[key] = (int_mm, "" if int_mm == "ok" else _int8_check_stage(key, "rocblas"))
+    return _INT8_GEMM[key]
+
+
+def _int8_layer(device: torch.device) -> type[Int8Linear]:
+    arch = _gpu_arch(device)
+    if device.type == "cuda" and rocm() and torch.version.hip is not None and not arch.startswith("gfx"):
+        logger.warning(f"kiyo-ltx: the GPU reports architecture {arch!r}, not a gfx name: the 8-bit check is skipped")
+    if arch not in INT8_GEMM_CHECKED:
+        return Int8Linear
+    int_mm, direct = _int8_check(device)
+    if int_mm == "ok":
+        logger.info(f"kiyo-ltx: {arch}: INT8 matrix products (PyTorch's; rocBLAS's not tried)")
+        return Int8Linear
+    if direct == "ok" and os.environ.get("KUKKIRI_EXPERIMENTAL_RDNA2_INT8") != "off":
+        logger.info(f"kiyo-ltx: {arch}: INT8 matrix products through rocBLAS (PyTorch's: {int_mm})")
+        return RocblasInt8Linear
+    direct = "turned off" if direct == "ok" else direct
+    logger.info(f"kiyo-ltx: {arch}: no INT8 matrix products (PyTorch's: {int_mm}; rocBLAS's: {direct}), computing "
+                "them in fp32 (slower)")
+    return DequantizedInt8Linear
+
+
 class NvFp4Linear(torch.nn.Module):
 
     MAX = 448.0 * 6.0
@@ -469,6 +618,7 @@ def _dequantize(state: dict) -> None:
 
 def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
                       adapter: tuple[Path, float] | None = None, mapped: bool = False) -> torch.nn.Module:
+    int8 = _int8_layer(device)
     from ltx_core.model.transformer import LTXVideoOnlyModelConfigurator
     from ltx_core.model.transformer.model import X0Model
 
@@ -500,7 +650,7 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
         if isinstance(mod, torch.nn.Linear) and f"{name}.weight_scale" in state:
             parent, _, child = name.rpartition(".")
             with torch.device("meta"):
-                layer = NvFp4Linear if f"{name}.weight_block_scale" in state else Int8Linear
+                layer = NvFp4Linear if f"{name}.weight_block_scale" in state else int8
                 q = layer(mod.in_features, mod.out_features, mod.bias is not None)
             setattr(model.get_submodule(parent), child, q)
     model.load_state_dict(state, strict=True, assign=True)
@@ -577,6 +727,41 @@ def _fp16_attention(module: torch.nn.Module) -> None:
         for name in ("attention_function", "masked_attention_function"):
             if callable(getattr(m, name, None)):
                 setattr(m, name, half(getattr(m, name)))
+
+
+def _rdna2_speedups(device: torch.device) -> bool:
+    return _gpu_arch(device) in RDNA2 and os.environ.get("KUKKIRI_EXPERIMENTAL_RDNA2") != "off"
+
+
+def _vae_fold_asked(device: torch.device) -> bool:
+    return (os.environ.get("KUKKIRI_EXPERIMENTAL_VAE_FOLD") == "1" and device.type == "cuda" and rocm()
+            and _gpu_arch(device) not in RDNA2)
+
+
+ATTENTION_FP32_BYTES = 512 << 20
+
+
+def _fp32_attention(module: torch.nn.Module) -> None:
+
+    def call(q, k, v, heads):
+        b, t, width = q.shape
+        d, keys = width // heads, k.shape[1]
+        q4, k4, v4 = (x.view(b, -1, heads, d).transpose(1, 2) for x in (q, k, v))
+        per_head = b * t * keys * 4
+        group = max(1, min(heads, ATTENTION_FP32_BYTES // per_head))
+        rows = t if per_head <= ATTENTION_FP32_BYTES else max(1, ATTENTION_FP32_BYTES // (b * keys * 4))
+        out = torch.empty(b, heads, t, d, dtype=q.dtype, device=q.device)
+        for h in range(0, heads, group):
+            kh, vh = k4[:, h : h + group].float(), v4[:, h : h + group].float()
+            for r in range(0, t, rows):
+                scores = (q4[:, h : h + group, r : r + rows].float() * d**-0.5) @ kh.transpose(-1, -2)
+                out[:, h : h + group, r : r + rows] = (scores.softmax(-1) @ vh).to(q.dtype)
+                del scores
+        return out.transpose(1, 2).reshape(b, t, width)
+
+    for m in module.modules():
+        if callable(getattr(m, "attention_function", None)):
+            m.attention_function = call
 
 
 ATTENTION_SLICE = 512
@@ -701,7 +886,8 @@ class LtxRestorer:
         self.low_memory = low_memory
         self.device, self.dtype = torch.device(device), torch.bfloat16
         older = self.device.type == "cuda" and torch.cuda.get_device_capability(self.device)[0] < 8
-        self.vae_dtype = torch.float16 if older else self.dtype
+        rdna2 = _rdna2_speedups(self.device)
+        self.vae_dtype = torch.float16 if older or rdna2 else self.dtype
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
             self.model = _load_transformer(tr, self.device, resident_blocks, (adapter or lora_path(weights_dir, version), extra) if extra else None,
@@ -716,15 +902,30 @@ class LtxRestorer:
             device=self.device, dtype=self.vae_dtype
         )
         self.decoder = disable_memory_efficient_decode(dec.eval())
-        if not older and os.environ.get("KUKKIRI_LTX_KITCHEN", "1") != "0":
+        kitchen = 0
+        if not older and not rdna2 and os.environ.get("KUKKIRI_LTX_KITCHEN", "1") != "0":
             from kukkiri import vae_conv
 
-            if vae_conv.replace(self.encoder, self.decoder):
+            kitchen = vae_conv.replace(self.encoder, self.decoder)
+            if kitchen:
                 logger.info("kiyo-ltx: the VAE's 3x3x3 convolutions on comfy-kitchen's fp16 kernel")
         if older:
             _fp16_attention(self.model)
             _fp16_vae(self.encoder, self.decoder)
-        elif self.device.type == "cuda" and _needs_sliced_attention(self.device, self.dtype):
+        elif rdna2:
+            from kukkiri import vae_conv
+
+            _fp16_vae(self.encoder, self.decoder)
+            vae_conv.fold(self.encoder, self.decoder)
+            _fp32_attention(self.model)
+            logger.info(f"kiyo-ltx: {_gpu_arch(self.device)}: VAE in fp16, its convolutions in 2D, attention in fp32")
+        elif not kitchen and _vae_fold_asked(self.device):
+            from kukkiri import vae_conv
+
+            vae_conv.fold(self.encoder, self.decoder)
+            logger.info(f"kiyo-ltx: {_gpu_arch(self.device) or 'AMD GPU'}: the VAE's convolutions in 2D "
+                        "(KUKKIRI_EXPERIMENTAL_VAE_FOLD=1)")
+        if not older and not rdna2 and self.device.type == "cuda" and _needs_sliced_attention(self.device, self.dtype):
             _sliced_attention(self.model)
             logger.info("kiyo-ltx: no memory-efficient attention on this GPU, computing it in slices (slower)")
         if not older and os.environ.get("KUKKIRI_LTX_KITCHEN", "1") != "0" and _kitchen_attention(self.model):
@@ -750,7 +951,8 @@ class LtxRestorer:
             torch.cuda.empty_cache()
 
     def warm(self, n_frames: int) -> None:
-        if self.device.type == "mps":
+        if self.device.type == "mps" or not self.compiled:
+            self._unshared = True
             return
         self._warming = True
         try:
@@ -759,7 +961,7 @@ class LtxRestorer:
         except torch.OutOfMemoryError:
             raise
         except Exception as e:
-            if not self.compiled or "OUT_OF_MEMORY" in str(e) or "out of memory" in str(e):
+            if "OUT_OF_MEMORY" in str(e) or "out of memory" in str(e):
                 raise
             failed = str(e).strip().splitlines()[-1][:300]
         if failed is not None:
@@ -799,7 +1001,7 @@ class LtxRestorer:
         from kukkiri import limits
         from kukkiri.device import gpu_lock
 
-        token = None if getattr(self, "_warming", False) else limits.begin()
+        token = None if getattr(self, "_warming", False) or self.__dict__.pop("_unshared", False) else limits.begin()
         try:
             try:
                 with gpu_lock():

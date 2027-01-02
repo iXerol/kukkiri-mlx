@@ -525,6 +525,21 @@ def missing(weights_dir: Path, version: str = VERSION, *, ltx_backend: str = "ml
 STAMP = "detector.sha256"
 
 
+def _published_with(d: Path, digest: str) -> bool:
+    files = [p for exp in d.glob("export_b*") for p in exp.rglob("*") if p.is_file()]
+    for _, rows in RELEASES.values():
+        for local, _, sha in rows.values():
+            if not local.endswith("detector.safetensors") or sha != digest:
+                continue
+            base = local[: -len("detector.safetensors")]
+            want = {loc[len(base):]: (size, s) for loc, size, s in rows.values()
+                    if loc.startswith(base) and loc[len(base):].startswith("export_b")}
+            rel = {p: p.relative_to(d).as_posix() for p in files}
+            if files and all(rel[p] in want and (p.stat().st_size, _sha256(p)) == want[rel[p]] for p in files):
+                return True
+    return False
+
+
 def _drop_stale_derived(d: Path) -> None:
     src = d / "detector.safetensors"
     if not src.is_file():
@@ -532,6 +547,9 @@ def _drop_stale_derived(d: Path) -> None:
     digest = _sha256(src)
     stamp = d / STAMP
     if stamp.is_file() and stamp.read_text().strip() == digest:
+        return
+    if not stamp.is_file() and not (d / "detector.pth").is_file() and _published_with(d, digest):
+        stamp.write_text(digest + "\n")
         return
     import shutil
 

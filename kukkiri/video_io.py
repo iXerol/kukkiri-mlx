@@ -135,7 +135,6 @@ def probe(video: Path) -> dict:
             return 0.0
 
     return {
-        "codec": s.get("codec_name"),
         "pix_fmt": s.get("pix_fmt"),
         "width": int(s["width"]),
         "height": int(s["height"]),
@@ -149,6 +148,7 @@ def probe(video: Path) -> dict:
         "video_duration": float(s.get("duration") or f.get("duration") or 0.0),
         "stream_duration": float(s.get("duration") or 0.0),
         "bit_rate": int(s.get("bit_rate") or f.get("bit_rate") or 0),
+        "codec": s.get("codec_name") or "",
         "sar": _pixel_shape(s.get("sample_aspect_ratio", "")),
         "rotation": next((float(d["rotation"]) for d in s.get("side_data_list", []) if "rotation" in d), 0.0),
     }

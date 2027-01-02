@@ -62,6 +62,21 @@ class RemasterConfig:
 
 VR_MAX_BITRATE = 80_000_000
 HEVC_BITRATE_SHARE = 0.65
+EFFICIENT_CODECS = ("hevc", "av1", "vp9")
+
+
+def _encode_cap(cfg: RemasterConfig, src_bitrate: float, src_codec: str, pixels: int, bitrate_factor: float,
+                min_bitrate: int, max_bitrate: int) -> int | None:
+    floor = min_bitrate * pixels / (1920 * 1080)
+    wanted = bitrate_factor * src_bitrate
+    if src_codec in EFFICIENT_CODECS and cfg.codec == "h264":
+        wanted /= HEVC_BITRATE_SHARE
+    cap = int(min(max(wanted, floor), max_bitrate)) if src_bitrate else None
+    if cap and cfg.codec == "hevc" and not cfg.codec_fitted:
+        cap = int(cap * HEVC_BITRATE_SHARE)
+    if cfg.bitrate:
+        cap = int(cfg.bitrate * 1e6)
+    return cap
 
 
 @dataclass
@@ -280,14 +295,42 @@ def _staged_blocks_for(gb: float) -> int:
 
 
 WORK_FRAMES = 120
+HOST_BATCH, HOST_QUEUE = 8, 2
+HOST_WORK_FRAMES = (HOST_QUEUE + 2) * HOST_BATCH + 16
+VR_HOST_GB = 30
 
 
-def _check_frame_room(hw: tuple[int, int], window: int) -> None:
+def _vr_host_frames(cfg: RemasterConfig, hw: tuple[int, int]) -> bool:
+    import torch
+
+    return bool(cfg.vr and max(hw) > ENCODE_MAX_SIDE and torch.cuda.is_available()
+                and limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30) < VR_HOST_GB)
+
+
+def _host_pool(frames, cfg: RemasterConfig):
+    from kukkiri.video_io_gpu import HostPool
+
+    n = frames.host_frames()
+    need = n * frames.hw[0] * frames.hw[1] * 3 / 2**30
+    what = f"{frames.hw[1]}x{frames.hw[0]} VR on this GPU needs about {need:.0f} GB of free system memory for its frames"
+    other = ", or restore it with kiyo-v4" if cfg.ltx else ""
+    cap = limits.ram_gb(None)
+    if cap is not None and need > cap:
+        raise Explained(f"{what}, more than the {cap:.0f} GB RAM limit (Resource use: RAM): raise the limit")
+    try:
+        pool = HostPool(n, frames.hw, HOST_BATCH)
+    except (RuntimeError, MemoryError):
+        raise Explained(f"{what}, and this PC could not give it: close other programs{other}") from None
+    logger.info(f"decoded frames held in system memory: {need:.1f} GB")
+    return pool
+
+
+def _check_frame_room(hw: tuple[int, int], window: int, host: bool = False) -> None:
     import torch
 
     if max(hw) <= ENCODE_MAX_SIDE:
         return
-    need = (window + WORK_FRAMES) * hw[0] * hw[1] * 3
+    need = (HOST_WORK_FRAMES if host else window + WORK_FRAMES) * hw[0] * hw[1] * 3
     torch.cuda.empty_cache()
     free, _ = torch.cuda.mem_get_info()
     cap = limits.gpu_memory_cap()
@@ -358,10 +401,8 @@ _MODEL_CACHE: dict = {}
 
 
 def _above_1080p(info: dict, cfg: RemasterConfig) -> bool:
-    if cfg.vr:
-        return False
     h, w = int(info.get("height") or 0), int(info.get("width") or 0)
-    size = _output_size(h, w, cfg.max_pixels)
+    size = None if cfg.vr else _output_size(h, w, cfg.max_pixels)
     h, w = size if size else (h, w)
     return h * w > 1920 * 1088
 
@@ -575,7 +616,7 @@ def _produce_jobs(detector, frames, source, gap: int, min_length: int, stats: di
     from kukkiri.tracker import GappedTracker
     from kukkiri.streaming import SpanEmitter
 
-    bq: queue.Queue = queue.Queue(maxsize=6)
+    bq: queue.Queue = queue.Queue(maxsize=HOST_QUEUE if getattr(frames, "host", False) else 6)
 
     def feed():
         try:
@@ -1084,7 +1125,8 @@ def _restore_once(
             patch = _no_patch(patch, why)
     readable = gpu_readable_source(src, work, ffmpeg=ffmpeg, apple=device.pick() is Device.MPS)
     info = probe(readable)
-    input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
+    given = info if readable == src and not original else probe(original or src)
+    input_bitrate, input_codec = given.get("bit_rate"), given.get("codec", "")
     timeline = Path(original) if part and original else src
     src = readable
     selected = ClipRange.from_video(src, info, *clip) if clip else None
@@ -1160,14 +1202,17 @@ def _restore_once(
         if checkpoint:
             checkpoint.source_ends = [(i * stride + 1) for i, copies in enumerate(repeats) if copies]
         logger.info("Selected %d of %d pictures for restoration", n_frames, timing["frames"])
-    capped = None
+    capped = pool = None
+    host = _vr_host_frames(cfg, scale_to or (height, int(info.get("width") or 0)))
     try:
         if device.nv_video():
-            _check_frame_room(scale_to or (height, int(info.get("width") or 0)), window)
+            _check_frame_room(scale_to or (height, int(info.get("width") or 0)), window, host)
             frames = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=_frame_budget(),
                                       min_window=window, **rng,
-                                      batch=_decode_batch(scale_to or (height, int(info.get("width") or 0)))
+                                      batch=HOST_BATCH if host else _decode_batch(scale_to or (height, int(info.get("width") or 0)))
                                       if getattr(restorer, "make_ltx", None) is not None else 32)
+            if host:
+                pool = frames.pool = _host_pool(frames, cfg)
         else:
             if frame_range:
                 raise RuntimeError("a part of a split restore needs NVIDIA's video decoder")
@@ -1196,13 +1241,10 @@ def _restore_once(
     src_bitrate = input_bitrate
     if src_bitrate and scale_to:
         src_bitrate = src_bitrate * (scale_to[0] * scale_to[1]) / (height * int(info.get("width") or 1))
-    floor = min_bitrate * frames.hw[0] * frames.hw[1] / (1920 * 1080)
-    cap = int(min(max(bitrate_factor * src_bitrate, floor), max_bitrate)) if src_bitrate else None
-    if cap and cfg.codec == "hevc" and not cfg.codec_fitted:
-        cap = int(cap * HEVC_BITRATE_SHARE)
-    if cfg.bitrate:
-        cap = int(cfg.bitrate * 1e6)
-    logger.info(f"encode: source {(input_bitrate or 0) / 1e6:.2f} Mbps -> cap {cap / 1e6 if cap else None} Mbps")
+    pixels = frames.hw[0] * frames.hw[1]
+    cap = _encode_cap(cfg, src_bitrate, input_codec, pixels, bitrate_factor, min_bitrate, max_bitrate)
+    logger.info(f"encode: source {input_codec or 'video'} {(input_bitrate or 0) / 1e6:.2f} Mbps -> cap "
+                f"{cap / 1e6 if cap else None} Mbps")
     dst.parent.mkdir(parents=True, exist_ok=True)
     mux = _RawPart(dst) if part else LiveMuxer(
         src, dst, fps, n_out / fps, job_locked=True, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
@@ -1346,8 +1388,9 @@ def _restore_once(
             pass_progress("detect", 0, n_frames)
             def pass_frames(min_window: int, batch: int = 32):
                 if device.nv_video():
-                    return SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0, min_window=min_window,
-                                            batch=batch, **rng)
+                    store = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0, min_window=min_window,
+                                             batch=HOST_BATCH if host else batch, pool=pool, **rng)
+                    return store
                 return FfmpegFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0, min_window=min_window,
                                         ffmpeg=ffmpeg, **rng)
 
@@ -1362,8 +1405,10 @@ def _restore_once(
             staged.release_gpu()
             if progress:
                 progress(ProgressEvent(STAGED_SPANS["ltx"][0], "preparing", 0, n_frames))
-            health.set_progress("loading LTX and warming it up (the first run compiles)")
+            health.set_progress("loading LTX")
             ltx = restorer.make_ltx()
+            if getattr(ltx, "compiled", False):
+                health.set_progress("warming LTX up (the first run compiles)")
             ltx.warm(CLIP)
             t_pass[0] = time.time()
 
@@ -1397,7 +1442,8 @@ def _restore_once(
             health.set_progress("loading kiyo's GPU engines (the first run builds them)")
             restorer.warm(CANVAS_SIZE)
             if getattr(restorer, "ltx", None) is not None:
-                health.set_progress("warming LTX up (the first run compiles)")
+                if getattr(restorer.ltx, "compiled", False):
+                    health.set_progress("warming LTX up (the first run compiles)")
                 restorer.ltx.warm(CLIP)
             source = JobSource(len(frames), maxsize=256)
             source.checkpoint = checkpoint
@@ -1422,6 +1468,8 @@ def _restore_once(
         else:
             writer.close()
         _uncap(capped)
+        if pool is not None:
+            pool.close()
     except BaseException as e:
         logger.error(
             f"remaster failed after {done} frames written ({getattr(frames, 'decoded', '?')} decoded, "
@@ -1452,6 +1500,8 @@ def _restore_once(
             patcher.abort()
         why = mux.failure()
         mux.kill()
+        if pool is not None:
+            pool.close()
         if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceDecodeError):
             raise RuntimeError(why) from e
         raise

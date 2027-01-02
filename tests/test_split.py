@@ -526,3 +526,85 @@ def test_a_job_with_other_ltx_weights_starts_over(tmp_path, monkeypatch):
     assert "nvfp4" not in plain
     monkeypatch.setenv("KUKKIRI_LTX_NVFP4", "1")
     assert plain != _identity(src, RemasterConfig(), None, tmp_path)
+
+
+@pytest.mark.parametrize("n, cuts, stride, want", [
+    (9000, {}, 1, [(0, 3000), (3000, 6000), (6000, 9000)]),
+    (9003, {}, 2, [(0, 3002), (3002, 6002), (6002, 9003)]),
+    (9000, {3000: 3100, 6000: 5900}, 1, [(0, 3100), (3100, 5900), (5900, 9000)]),
+    (9000, {3000: 3100}, 1, [(0, 3100), (3100, 6000), (6000, 9000)]),
+])
+def test_a_video_without_scene_changes_is_still_planned_in_parts(monkeypatch, n, cuts, stride, want):
+    import kukkiri.split as split
+
+    monkeypatch.setattr(split, "find_cut", lambda src, target, *a: cuts.get(target))
+    assert split.plan(None, 3, 30.0, n, 0.3, stride) == want
+
+
+@pytest.mark.parametrize("vr", [None, "sbs"])
+def test_a_long_single_shot_job_is_saved_in_parts(tmp_path, monkeypatch, vr):
+    import json
+
+    import kukkiri.device as device
+    import kukkiri.remaster as remaster
+    import kukkiri.split as split
+    import kukkiri.video_io as video_io
+    import kukkiri.video_io_gpu as video_io_gpu
+
+    class Planned(Exception):
+        pass
+
+    def stop(*a):
+        raise Planned
+
+    monkeypatch.setattr(device, "nvidia", lambda: True)
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+    monkeypatch.setattr(video_io_gpu, "gpu_readable_source", lambda src, *a, **k: src)
+    monkeypatch.setattr(video_io, "probe", lambda p: {"nb_frames": 76854, "height": 4096, "width": 8192})
+    monkeypatch.setattr(remaster, "stream_rate", lambda *a: (59.94, 1))
+    monkeypatch.setattr(split, "find_cut", lambda *a: None)
+    monkeypatch.setattr(split, "_check_disk", stop)
+    src, dst = tmp_path / "src.mp4", tmp_path / "o.mp4"
+    src.write_bytes(b"x")
+    with pytest.raises(Planned):
+        split.remaster_split(src, dst, tmp_path, config=RemasterConfig(vr=vr), gpus=[None], part_minutes=10)
+    parts = json.loads((job_dir(dst) / "job.json").read_text())["parts"]
+    assert parts == [[0, 38427], [38427, 76854]]
+
+
+def test_an_unfinished_job_in_one_part_is_planned_again(tmp_path, monkeypatch):
+    import json
+
+    import kukkiri.device as device
+    import kukkiri.remaster as remaster
+    import kukkiri.split as split
+    import kukkiri.video_io as video_io
+    import kukkiri.video_io_gpu as video_io_gpu
+
+    class Planned(Exception):
+        pass
+
+    def stop(*a):
+        raise Planned
+
+    monkeypatch.setattr(device, "nvidia", lambda: True)
+    monkeypatch.setattr(device, "nv_video", lambda: True)
+    monkeypatch.setattr(video_io_gpu, "gpu_readable_source", lambda src, *a, **k: src)
+    monkeypatch.setattr(video_io, "probe", lambda p: {"nb_frames": 76854, "height": 1080, "width": 1920})
+    monkeypatch.setattr(remaster, "stream_rate", lambda *a: (59.94, 1))
+    monkeypatch.setattr(split, "find_cut", lambda *a: None)
+    monkeypatch.setattr(split, "_check_disk", stop)
+    src, dst, cfg = tmp_path / "src.mp4", tmp_path / "o.mp4", RemasterConfig()
+    src.write_bytes(b"x")
+    job = job_dir(dst)
+    job.mkdir()
+    saved = {"identity": _identity(src, cfg, None, tmp_path), "readable": str(src), "parts": [[0, 76854]],
+             "repaired": False, "timing": remaster.frame_schedule(src, video_io.probe(src), cfg)[0]}
+    for finished in (False, True):
+        if finished:
+            (job / "part000.json").write_text("{}")
+        (job / "job.json").write_text(json.dumps(saved))
+        with pytest.raises(Planned):
+            split.remaster_split(src, dst, tmp_path, config=cfg, gpus=[None], part_minutes=10)
+        parts = json.loads((job / "job.json").read_text())["parts"]
+        assert parts == ([[0, 76854]] if finished else [[0, 38427], [38427, 76854]])

@@ -1,0 +1,21 @@
+# only the scripts and their files are part of the repository: configs, data and runs stay yours
+/*
+!/.gitignore
+!/README.md
+!/pairs.py
+!/validate.py
+!/tests/
+/tests/*
+!/tests/*.py
+!/ltx2/
+/ltx2/*
+!/ltx2/*.py
+!/ltx2/README.md
+!/ltx2/example-config.yaml
+!/ltx2/requirements-trainer.txt
+!/ltx2/prompt/
+/ltx2/prompt/*
+!/ltx2/prompt/restore.safetensors
+!/ltx2/tests/
+/ltx2/tests/*
+!/ltx2/tests/*.py

@@ -25,7 +25,8 @@ QUALITY = {"same": 1.0, "smaller": 0.7, "higher": 1.5}
 ADD_MOSAIC_THRESHOLD = 0.25
 LTX_MIN_VRAM_GB = 7.5
 LTX_SMALL_MIN_VRAM_GB = 5.5
-LTX_VR_MIN_VRAM_GB = 30
+LTX_VR_MIN_GPU_GB = 16
+LTX_VR_MIN_VRAM_GB = 15
 OUTPUT_TAG = ".kukkiri"
 
 
@@ -137,7 +138,10 @@ def _setup_line(model: str, args=None) -> str:
     if pick() is Device.CUDA:
         for i in range(torch.cuda.device_count()):
             p = torch.cuda.get_device_properties(i)
-            parts.append(f"GPU {i} {p.name} {p.total_memory / 2**30:.1f} GB (sm{p.major}{p.minor})")
+            arch = f"sm{p.major}{p.minor}"
+            if rocm():
+                arch = getattr(p, "gcnArchName", None) or f"architecture {getattr(p, 'gcnArchName', None)!r}"
+            parts.append(f"GPU {i} {p.name} {p.total_memory / 2**30:.1f} GB ({arch})")
         driver = None if rocm() else _nvidia_driver()
         if driver:
             parts.append(f"driver {driver}")
@@ -378,8 +382,8 @@ def _restore(args) -> int:
                   f" has {gb:.0f} GB); use {MODELS[0]} instead", file=sys.stderr)
             return 1
         if getattr(args, "vr", None) and gb < LTX_VR_MIN_VRAM_GB:
-            print(f"error: VR with {args.model} needs a GPU with at least {LTX_VR_MIN_VRAM_GB} GB of memory "
-                  f"({torch.cuda.get_device_name()} has {gb:.0f} GB: two 4K eyes do not fit next to the model yet); "
+            print(f"error: VR with {args.model} needs a GPU with at least {LTX_VR_MIN_GPU_GB} GB of memory "
+                  f"({torch.cuda.get_device_name()} has {gb:.0f} GB); "
                   f"restore VR with {MODELS[0]} instead", file=sys.stderr)
             return 1
     if args.full_frame and (not is_ltx(version) or getattr(args, "vr", None)):
@@ -975,6 +979,8 @@ def _check(args) -> int:
     import shutil
     import subprocess
 
+    from kukkiri import limits
+    from kukkiri.remaster import VR_HOST_GB
     from kukkiri.weights import MLX_VAE, copied_bytes, default_dir, download_size, files, is_ltx, missing, pending_bytes, place, verify, version_of
 
     def emit(item, status, detail, item_args=None, **kw):
@@ -1037,6 +1043,10 @@ def _check(args) -> int:
         elif gb < LTX_VR_MIN_VRAM_GB:
             emit("{model} on this machine", "info", "runs ({gb} GB GPU), slower than on 32 GB; for VR video pick {other}",
                  {"model": "kiyo-ltx"}, gb=f"{gb:.0f}", other=MODELS[0])
+        elif limits.gpu_gb(gb) < VR_HOST_GB:
+            emit("{model} on this machine", "info",
+                 "runs ({gb} GB GPU), slower than on 32 GB; VR above 4K uses more system memory", {"model": "kiyo-ltx"},
+                 gb=f"{gb:.0f}")
         else:
             emit("{model} on this machine", "ok", "runs at full speed, VR included", {"model": "kiyo-ltx"})
     where = weights

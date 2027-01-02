@@ -44,3 +44,6 @@ packages = ["kukkiri"]
 
 [tool.setuptools.package-data]
 kukkiri = ["icon.png", "watermark.png"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]  # training/ runs in a model folder's trainer environment (training/README.md)

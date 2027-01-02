@@ -648,3 +648,201 @@ def test_a_source_tag_that_is_not_utf8_does_not_stop_the_mux(tmp_path):
                           str(tmp_path / "o.mp4")], capture_output=True, text=True, check=True).stdout.split()
     durations = dict(line.split(",") for line in out)
     assert abs(float(durations["video"]) - 2) < 0.1 and abs(float(durations["audio"]) - 2) < 0.1
+
+
+def _wrap_audio_edit_list(path: Path, short: int = 0, count: int | None = None) -> int:
+    import struct
+
+    from kukkiri.mux import _boxes
+
+    data = bytearray(path.read_bytes())
+    for kind, a, b in _boxes(data):
+        if kind != b"moov":
+            continue
+        for kind, ta, tb in _boxes(data, a, b):
+            if kind != b"trak" or b"soun" not in bytes(data[ta:tb]):
+                continue
+            edts = next((x, y) for k, x, y in _boxes(data, ta, tb) if k == b"edts")
+            ea, eb = next((x, y) for k, x, y in _boxes(data, *edts) if k == b"elst")
+            assert data[ea] == 1 and struct.unpack_from(">I", data, ea + 4)[0] == 1
+            duration, media_time = struct.unpack_from(">Qq", data, ea + 8)
+            wrapped = (duration - short) % 2**32
+            rate = struct.unpack_from(">hh", data, ea + 24)
+            box = struct.pack(">I4sB3xIIihh", 28, b"elst", 0, 1 if count is None else count, wrapped, media_time, *rate)
+            data[ea - 8 : eb] = box + struct.pack(">I4s", 8, b"free")
+            path.write_bytes(bytes(data))
+            return wrapped
+    raise AssertionError("no audio edit list")
+
+
+def _audio_seconds(path: Path) -> float:
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0",
+                          str(path)], capture_output=True, text=True, check=True).stdout
+    return float(out.strip())
+
+
+def test_an_audio_edit_list_that_overflowed_does_not_cut_the_audio(tmp_path):
+    from kukkiri.mux import audio_edit_list_wrapped
+
+    src, raw = tmp_path / "src.mp4", tmp_path / "v.h264"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=size=64x64:rate=1:duration=600",
+                    "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "600", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                    "-c:a", "aac", "-b:a", "8k", "-movie_timescale", "10000000", str(src)], check=True)
+    assert audio_edit_list_wrapped(src) is None
+    whole = _audio_seconds(src)
+    assert whole > 599
+    intact = tmp_path / "intact_src.mp4"
+    shutil.copy(src, intact)
+    wrapped = _wrap_audio_edit_list(src)
+    assert abs(wrapped / 1e7 - (whole - 2**32 / 1e7)) < 1
+    assert _audio_seconds(src) < 200 and audio_edit_list_wrapped(src) == -1024 / 8000
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(src), "-an", "-c:v", "copy", "-f", "h264", str(raw)],
+                   check=True)
+    for source, out in ((src, tmp_path / "o.mp4"), (intact, tmp_path / "intact.mp4")):
+        m = LiveMuxer(source, out, 1.0, 600.0)
+        m.stdin.write(raw.read_bytes())
+        m.close()
+    probe = ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_time,duration,nb_frames:packet=pts",
+             "-read_intervals", "%+#3", "-of", "csv=p=0"]
+    got, want = (subprocess.run(probe + [str(f)], capture_output=True, text=True, check=True).stdout
+                 for f in (tmp_path / "o.mp4", tmp_path / "intact.mp4"))
+    assert got == want and abs(_audio_seconds(tmp_path / "o.mp4") - 600) < 1
+
+
+@pytest.mark.parametrize("edit", ["none", "cut"])
+def test_ordinary_and_cut_audio_edit_lists_are_left_alone(tmp_path, edit):
+    from kukkiri.mux import audio_edit_list_wrapped
+
+    src = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=25:duration=30",
+                    "-f", "lavfi", "-i", "sine=duration=30", "-pix_fmt", "yuv420p", "-g", "250", "-c:a", "aac",
+                    "-movie_timescale", "10000000", str(src)], check=True)
+    if edit == "cut":
+        cut = tmp_path / "cut.mp4"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-ss", "7.3", "-i", str(src), "-t", "12", "-c", "copy",
+                        str(cut)], check=True)
+        src = cut
+    assert audio_edit_list_wrapped(src) is None
+    assert audio_edit_list_wrapped(tmp_path / "missing.mp4") is None and audio_edit_list_wrapped(Path(__file__)) is None
+
+
+def _wrap_video_mdhd(path: Path) -> None:
+    import struct
+
+    from kukkiri.mux import _boxes
+
+    data = bytearray(path.read_bytes())
+    moov = next((a, b) for k, a, b in _boxes(data) if k == b"moov")
+    for kind, ta, tb in _boxes(data, *moov):
+        if kind != b"trak" or b"vide" not in bytes(data[ta:tb]):
+            continue
+        mdia = next((x, y) for k, x, y in _boxes(data, ta, tb) if k == b"mdia")
+        ma, mb = next((x, y) for k, x, y in _boxes(data, *mdia) if k == b"mdhd")
+        assert data[ma] == 1 and mb - ma == 36
+        created, modified, scale, duration = struct.unpack_from(">QQIQ", data, ma + 4)
+        assert duration >= 2**32
+        rest = bytes(data[ma + 32 : mb])
+        box = struct.pack(">I4sB3xIIII", 32, b"mdhd", 0, created % 2**32, modified % 2**32, scale, duration % 2**32) + rest
+        data[ma - 8 : mb] = box + struct.pack(">I4s", 12, b"free") + bytes(4)
+        path.write_bytes(bytes(data))
+        return
+    raise AssertionError("no video track")
+
+
+def _long_source(path: Path, tracks: int = 1, video_s: int = 600, video_scale: int | None = None) -> None:
+    audio = [a for _ in range(tracks) for a in ("-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono")]
+    maps = [m for i in range(tracks + 1) for m in ("-map", str(i))]
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", f"color=size=64x64:rate=1:duration={video_s}",
+                    *audio, *maps, "-t", "600", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", "-b:a", "8k",
+                    *(["-video_track_timescale", str(video_scale)] if video_scale else []),
+                    "-movie_timescale", "10000000", str(path)], check=True)
+
+
+def test_the_preview_part_has_the_audio_where_the_intact_source_has_it(tmp_path, monkeypatch):
+    src, intact, raw = tmp_path / "src.mp4", tmp_path / "intact.mp4", tmp_path / "v.h264"
+    _long_source(src)
+    shutil.copy(src, intact)
+    _wrap_audio_edit_list(src)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(src), "-an", "-c:v", "copy", "-f", "h264", str(raw)],
+                   check=True)
+    monkeypatch.setenv("KUKKIRI_KEEP_PART", "1")
+    parts = []
+    for source in (src, intact):
+        out = tmp_path / f"o_{source.stem}.mp4"
+        m = LiveMuxer(source, out, 1.0, 600.0)
+        m.stdin.write(raw.read_bytes())
+        m.close()
+        parts.append(out.with_name(out.name + ".part"))
+    probe = ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0"]
+    got, want = (subprocess.run(probe + [str(p)], capture_output=True, text=True, check=True).stdout for p in parts)
+    assert got == want and len(got.split()) > 4000
+
+
+def test_with_several_audio_tracks_nothing_is_moved(tmp_path, caplog):
+    from kukkiri.mux import audio_edit_list_wrapped
+
+    src = tmp_path / "src.mp4"
+    _long_source(src, tracks=2)
+    _wrap_audio_edit_list(src)
+    with caplog.at_level("WARNING", logger="kukkiri.mux"):
+        assert audio_edit_list_wrapped(src) is None
+    assert "several audio tracks" in caplog.text
+
+
+@pytest.mark.parametrize("short", [5_000_000, -5_000_000, 3_000_000])
+def test_an_edit_list_that_only_looks_wrapped_is_obeyed(tmp_path, short):
+    from kukkiri.mux import audio_edit_list_wrapped
+
+    src = tmp_path / "src.mp4"
+    _long_source(src)
+    _wrap_audio_edit_list(src, short=short)
+    assert audio_edit_list_wrapped(src) is None
+
+
+@pytest.mark.parametrize("damage", ["elst count", "stts count", "truncated"])
+def test_a_damaged_index_is_read_as_before(tmp_path, damage):
+    import struct
+
+    from kukkiri.mux import _boxes, audio_edit_list_wrapped
+
+    src = tmp_path / "src.mp4"
+    _long_source(src)
+    if damage == "elst count":
+        _wrap_audio_edit_list(src, count=0xFFFFFFFF)
+    else:
+        _wrap_audio_edit_list(src)
+        data = bytearray(src.read_bytes())
+        if damage == "truncated":
+            moov = next(a for k, a, b in _boxes(data) if k == b"moov")
+            data = data[: moov + 400]
+        else:
+            at = bytes(data).rfind(b"stts")
+            struct.pack_into(">I", data, at + 8, 0x7FFFFFFF)
+        src.write_bytes(bytes(data))
+    t = time.time()
+    assert audio_edit_list_wrapped(src) is None
+    assert time.time() - t < 1
+
+
+def test_a_wrap_length_cut_of_audio_longer_than_the_video_is_obeyed(tmp_path):
+    from kukkiri.mux import audio_edit_list_wrapped
+
+    src = tmp_path / "src.mp4"
+    _long_source(src, video_s=590)
+    _wrap_audio_edit_list(src)
+    assert audio_edit_list_wrapped(src) is None
+
+
+def test_a_wrapped_video_length_does_not_stop_the_repair(tmp_path):
+    import json
+
+    from kukkiri.mux import audio_edit_list_wrapped
+
+    src = tmp_path / "src.mp4"
+    _long_source(src, video_scale=10_000_000)
+    _wrap_video_mdhd(src)
+    _wrap_audio_edit_list(src)
+    info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=time_base",
+                                      "-of", "json", str(src)], capture_output=True, text=True, check=True).stdout)
+    assert info["streams"][0]["time_base"] == "1/10000000"
+    assert audio_edit_list_wrapped(src) == -1024 / 8000

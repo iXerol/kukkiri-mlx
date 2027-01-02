@@ -1,0 +1,16 @@
+# A kiyo-ltx LoRA of your own. Copy this file (as my-lora.yaml, say), set the paths, then: python train.py my-lora.yaml
+start_lora: ~/.cache/kukkiri/weights/ltx-v1.2/ltx-v1.2-lora.safetensors   # or null: from scratch
+dataset: /path/to/pairs           # your pairs (README: The training data)
+output: /path/to/runs/my-lora     # checkpoints, validation results and the exported LoRAs (my-lora-step_N.safetensors)
+rank: 128
+steps: 1500
+low_vram: true                    # 24 GB cards: 8-bit base model and optimizer
+validation:
+  pairs: /path/to/validation_pairs  # a fixed folder of pairs held out from training: scored and shown side by side
+  pairs_every: 250
+  clips: []                         # full videos, restored with kukkiri and the checkpoint every clips_every steps
+  clips_every: 1000
+# default: the 8-bit base model, downloaded once (13 GB)
+# base_model: /path/to/ltx-2.5-22b-dev-transformer-bf16.safetensors
+# default: kiyo-ltx's VAE in kukkiri's weights folder
+# vae: /path/to/ltx-2.5-video-vae-bf16.safetensors

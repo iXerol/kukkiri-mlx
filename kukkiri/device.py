@@ -67,7 +67,8 @@ def _amd_gpus() -> list[dict]:
     import json
     import subprocess
 
-    out = subprocess.run([sys.executable, "-c", GPU_LIST_CODE], capture_output=True, encoding="utf-8", errors="replace",
+    out = subprocess.run([sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-c", GPU_LIST_CODE],
+                         capture_output=True, encoding="utf-8", errors="replace",
                          stdin=subprocess.DEVNULL, timeout=GPU_LIST_TIMEOUT_S, check=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     line = next(line for line in out.splitlines() if line.startswith(GPU_LIST_MARK))

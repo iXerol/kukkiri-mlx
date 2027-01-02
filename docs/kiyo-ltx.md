@@ -47,9 +47,10 @@ in place of the built-in one (it is not added on top of it) when it is in a [cus
 kukkiri restore input.mp4 --model path/to/my-model
 ```
 
-The file is a `.safetensors` with a `<layer>.lora_A.weight` / `<layer>.lora_B.weight` pair per adapted layer, trained
-on the plain base model (LTX-2.5 22B distilled, video only), with alpha equal to its rank. `--ltx-strength`
-(**kiyo-ltx strength** in the app) applies to it.
+The file is a `.safetensors` with a `<layer>.lora_A.weight` / `<layer>.lora_B.weight` pair per adapted layer of the
+video model, with alpha equal to its rank. LoRAs trained on the LTX-2.5 22B dev model work: kukkiri applies them to
+the distilled model when restoring. `--ltx-strength` (**kiyo-ltx strength** in the app) applies to it.
+[training/ltx2/](../training/ltx2/README.md) has the scripts to train one.
 
 ## Windows and Linux
 

@@ -62,6 +62,147 @@ def output_comment(meta: dict) -> str:
     return f"restored with kukkiri {meta.get('kukkiri') or '?'}, {settings_text(meta)}"
 
 
+MOOV_MAX_BYTES = 512 << 20
+
+
+def _boxes(data: bytes, start: int = 0, end: int | None = None):
+    import struct
+
+    end = len(data) if end is None else end
+    while start + 8 <= end:
+        size, kind = struct.unpack_from(">I4s", data, start)
+        head = 8
+        if size == 1 and start + 16 <= end:
+            size, head = struct.unpack_from(">Q", data, start + 8)[0], 16
+        elif size == 0:
+            size = end - start
+        if size < head or start + size > end:
+            return
+        yield kind, start + head, start + size
+        start += size
+
+
+def _read_moov(path: Path) -> bytes | None:
+    import struct
+
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        total, at = f.tell(), 0
+        while at + 8 <= total:
+            f.seek(at)
+            head = f.read(16)
+            size, kind = struct.unpack_from(">I4s", head)
+            skip = 8
+            if size == 1 and len(head) == 16:
+                size, skip = struct.unpack_from(">Q", head, 8)[0], 16
+            elif size == 0:
+                size = total - at
+            if size < skip:
+                return None
+            if kind == b"moov":
+                if size - skip > MOOV_MAX_BYTES:
+                    return None
+                f.seek(at + skip)
+                return f.read(size - skip)
+            at += size
+    return None
+
+
+def _wrapped_edit(moov: bytes, trak: tuple[int, int], movie_scale: int) -> tuple[float, float] | None:
+    import struct
+
+    def children(span):
+        return {k: (x, y) for k, x, y in _boxes(moov, *span)}
+
+    box = children(trak)
+    mdia = children(box[b"mdia"])
+    hdlr = mdia[b"hdlr"]
+    if hdlr[1] - hdlr[0] < 12 or moov[hdlr[0] + 8 : hdlr[0] + 12] != b"soun" or b"edts" not in box:
+        return None
+    ea, eb = children(box[b"edts"])[b"elst"]
+    count = struct.unpack_from(">I", moov, ea + 4)[0] if eb - ea >= 8 else 0
+    if moov[ea] != 0 or count not in (1, 2) or 8 + 12 * count > eb - ea:
+        return None
+    edits = list(struct.iter_unpack(">Ii4x", moov[ea + 8 : ea + 8 + 12 * count]))
+    delay = 0
+    if count == 2:
+        if edits[0][1] != -1:
+            return None
+        delay, edits = edits[0][0], edits[1:]
+    stored, media_start = edits[0]
+    ma, mb = mdia[b"mdhd"]
+    at = ma + (20 if moov[ma] == 1 else 12)
+    if media_start < 0 or at + 4 > mb:
+        return None
+    media_scale = struct.unpack_from(">I", moov, at)[0]
+    samples, longest = _sample_ticks(moov, mdia)
+    if not media_scale or not stored or not samples:
+        return None
+    true = (samples - media_start) * movie_scale / media_scale
+    wraps = round((true - stored) / 2**32)
+    if wraps < 1 or abs(stored + wraps * 2**32 - true) > 2 * longest * movie_scale / media_scale:
+        return None
+    return delay / movie_scale - media_start / media_scale, true / movie_scale
+
+
+def _sample_ticks(moov: bytes, mdia: dict) -> tuple[int, int]:
+    import struct
+
+    stbl = {k: (x, y) for k, x, y in _boxes(moov, *{k: (x, y) for k, x, y in _boxes(moov, *mdia[b"minf"])}[b"stbl"])}
+    ta, tb = stbl[b"stts"]
+    n = struct.unpack_from(">I", moov, ta + 4)[0] if tb - ta >= 8 else 0
+    if not n or 8 + 8 * n > tb - ta:
+        return 0, 0
+    total = longest = 0
+    for c, d in struct.iter_unpack(">II", memoryview(moov)[ta + 8 : ta + 8 + 8 * n]):
+        total += c * d
+        longest = max(longest, d)
+    return total, longest
+
+
+def _media_seconds(moov: bytes, mdia: dict) -> float:
+    import struct
+
+    ma, mb = mdia[b"mdhd"]
+    scale = struct.unpack_from(">I", moov, ma + (20 if moov[ma] == 1 else 12))[0]
+    return _sample_ticks(moov, mdia)[0] / scale
+
+
+def audio_edit_list_wrapped(path: Path) -> float | None:
+    import struct
+
+    try:
+        moov = _read_moov(Path(path))
+        if not moov:
+            return None
+        movie_scale, sound, video = None, [], []
+        for kind, a, b in _boxes(moov):
+            if kind == b"mvhd" and b - a >= 24:
+                movie_scale = struct.unpack_from(">I", moov, a + (20 if moov[a] == 1 else 12))[0]
+            elif kind == b"trak":
+                span = {k: (x, y) for k, x, y in _boxes(moov, a, b)}.get(b"mdia")
+                mdia = {k: (x, y) for k, x, y in _boxes(moov, *span)} if span else {}
+                hdlr = mdia.get(b"hdlr")
+                kind = moov[hdlr[0] + 8 : hdlr[0] + 12] if hdlr else b""
+                if kind == b"soun":
+                    sound.append((a, b))
+                elif kind == b"vide":
+                    video.append(_media_seconds(moov, mdia))
+        if not movie_scale or not sound:
+            return None
+        wrapped = [_wrapped_edit(moov, t, movie_scale) for t in sound]
+        if len(sound) > 1:
+            if any(w is not None for w in wrapped):
+                logger.warning(f"{Path(path).name}: an audio track's edit list is shorter than its audio (a 32-bit "
+                               "overflow); with several audio tracks it is kept as it is")
+            return None
+        if wrapped[0] is None or not video or abs(wrapped[0][1] - video[0]) > 1:
+            return None
+        return wrapped[0][0]
+    except Exception:
+        return None
+
+
 def partial_path(dst: Path) -> Path:
     return Path(dst).with_name(Path(dst).name + ".part")
 
@@ -258,10 +399,12 @@ class _PacketMuxer:
                 options["video_track_timescale"] = str(timeline.clock)
             out = av.open(str(output) if isinstance(output, Path) else output, "w", format="mp4", options=options)
             files.append(out)
+            moved = audio_edit_list_wrapped(src)
+            whole = {"options": {"ignore_editlist": "1"}} if moved is not None else {}
             try:
-                ain = av.open(str(src), metadata_errors="replace")
+                ain = av.open(str(src), metadata_errors="replace", **whole)
             except TypeError:
-                ain = av.open(str(src))
+                ain = av.open(str(src), **whole)
             files.append(ain)
 
             def streams(o) -> tuple:
@@ -308,7 +451,9 @@ class _PacketMuxer:
             # picture. Use the same origin for live audio and the final copy.
             start = Fraction(ain.start_time or 0, 1_000_000)
             video = ain.streams.video[0]
-            if video.start_time is not None:
+            if moved is not None:
+                start -= Fraction(str(moved))
+            elif video.start_time is not None:
                 origin = video.start_time * video.time_base
                 self.video_offset = round(float(origin - start), 6)
                 start = origin
@@ -743,14 +888,26 @@ class LiveMuxer:
         from kukkiri.errors import FFmpegError
         from kukkiri.video_io import subtitles_outlast
 
+        moved = audio_edit_list_wrapped(self.src)
         # FFmpeg already subtracts the container start. Shift only the
         # remaining video offset and discard packets before the first frame.
         offset = self.growing.video_offset
         shift = ["-itsoffset", f"{-offset:.6f}"] if offset else []
         if self.audio_offset:
             shift = ["-ss", f"{self.audio_offset + offset:.6f}"]
+        if moved is not None:
+            logger.warning(f"{self.src.name}: copying audio with a wrapped edit list in full")
+            shift = ["-ignore_editlist", "1"]
+            if self.audio_offset:
+                shift += ["-ss", f"{self.audio_offset - moved:.6f}"]
+            elif moved:
+                shift += ["-itsoffset", f"{moved:.6f}"]
         # An output seek would also drop subtitle cues spanning time zero.
-        trim = ["-bsf:a", r"noise=drop=lt(pts\,0)"] if offset > 0 or self.audio_offset else []
+        filters = [r"noise=drop=lt(pts\,0)"] if offset > 0 or self.audio_offset else []
+        if moved is not None:
+            # Ignoring the edit list exposes padding in the last AAC packet.
+            filters.append(rf"setts=duration=max(1\,min(DURATION\,{self.cut[1]}/TB-PTS))")
+        trim = ["-bsf:a", ",".join(filters)] if filters else []
 
         def mux(subtitles: tuple[list[str], list[str]]):
             rest = ["-i", str(self.video_only), *shift, *self.cut, "-i", str(self.src), *subtitles[0],

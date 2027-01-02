@@ -157,14 +157,15 @@ def to_canvas(frame, rect, size: int, n: int):
     u0, v0, side = box = fisheye_box(rect, n)
     e0 = (rect[0] // n) * n
     m = max(size, int(math.ceil(side)))
-    t = (torch.arange(m, device=frame.device, dtype=torch.float64) + 0.5) / m * side
+    dev = frame.device if frame.is_cuda or not torch.cuda.is_available() else torch.device("cuda")
+    t = (torch.arange(m, device=dev, dtype=torch.float64) + 0.5) / m * side
     gv, gu = torch.meshgrid(v0 + t, u0 + t, indexing="ij")
     x, y = fisheye_to_equirect(gu, gv, n)
     x = x.clamp(0, n - 1e-3) + e0
     y = y.clamp(0, frame.shape[0] - 1e-3)
     bx0, by0 = max(int(x.min()) - 2, 0), max(int(y.min()) - 2, 0)
     bx1, by1 = min(int(x.max()) + 3, frame.shape[1]), min(int(y.max()) + 3, frame.shape[0])
-    src = frame[by0:by1, bx0:bx1].permute(2, 0, 1)[None].float()
+    src = frame[by0:by1, bx0:bx1].to(dev).permute(2, 0, 1)[None].float()
     h, w = by1 - by0, bx1 - bx0
     grid = torch.stack([(x - bx0) / w * 2 - 1, (y - by0) / h * 2 - 1], -1).float()
     out = F.grid_sample(src, grid[None], mode="bicubic", padding_mode="border", align_corners=False)

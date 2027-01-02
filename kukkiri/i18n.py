@@ -363,6 +363,11 @@ _STRINGS = {
         "可以运行（{gb} GB 显存），比 32 GB 慢；VR 视频请选择 {other}",
         "可以執行（{gb} GB 顯示記憶體），比 32 GB 慢；VR 影片請選擇 {other}",
     ),
+    "runs ({gb} GB GPU), slower than on 32 GB; VR above 4K uses more system memory": (
+        "실행 가능 ({gb} GB GPU), 32 GB보다 느림; 4K를 넘는 VR은 시스템 메모리를 더 사용합니다",
+        "可以运行（{gb} GB 显存），比 32 GB 慢；高于 4K 的 VR 会占用更多系统内存",
+        "可以執行（{gb} GB 顯示記憶體），比 32 GB 慢；高於 4K 的 VR 會占用更多系統記憶體",
+    ),
     "runs at full speed, VR included": ("VR 포함 최고 속도로 실행", "全速运行，包括 VR", "全速執行，包括 VR"),
     "{free} GB free on {path}: {model} needs about {size} of disk space": (
         "{path}에 {free} GB 여유: {model}에 약 {size}의 디스크 공간 필요",

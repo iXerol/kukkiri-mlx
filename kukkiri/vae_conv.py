@@ -98,3 +98,63 @@ def replace(*modules: torch.nn.Module) -> int:
                 _wrap(m)
                 done += 1
     return done
+
+
+@torch.library.custom_op("kukkiri::causal_conv3d_folded", mutates_args=())
+def causal_conv3d_folded(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None, front: int,
+                         back: int) -> torch.Tensor:
+    n, c, d, h, w = x.shape
+    k, tk = weight.shape[0], weight.shape[1] // c
+    frames = front + d + back - (tk - 1)
+    src = torch.arange(-front, d + back, device=x.device).clamp_(0, d - 1)
+    step = max(1, min(frames, (CHUNK_BYTES // x.element_size()) // (n * (tk * c + k) * h * w)))
+    by_frame = x.permute(0, 2, 1, 3, 4)
+    out = torch.empty((n, frames, k, h, w), dtype=x.dtype, device=x.device)
+    for t0 in range(0, frames, step):
+        t1 = min(frames, t0 + step)
+        stacked = torch.cat([by_frame[:, src[t0 + j : t1 + j]] for j in range(tk)], dim=2)
+        y = torch.nn.functional.conv2d(stacked.view(n * (t1 - t0), tk * c, h, w), weight, bias, padding=1)
+        out[:, t0:t1] = y.view(n, t1 - t0, k, h, w)
+    return out.permute(0, 2, 1, 3, 4)
+
+
+@causal_conv3d_folded.register_fake
+def _causal_conv3d_folded_fake(x, weight, bias, front, back):
+    n, c, d, h, w = x.shape
+    frames = front + d + back - weight.shape[1] // c + 1
+    return x.new_empty((n, frames, weight.shape[0], h, w)).permute(0, 2, 1, 3, 4)
+
+
+def _foldable(conv: torch.nn.Conv3d) -> bool:
+    return (
+        tuple(conv.kernel_size) == (3, 3, 3)
+        and tuple(conv.stride) == (1, 1, 1)
+        and tuple(conv.dilation) == (1, 1, 1)
+        and conv.groups == 1
+        and conv.padding_mode == "zeros"
+        and tuple(conv.padding) == (0, 1, 1)
+    )
+
+
+def _fold(m: torch.nn.Module) -> None:
+    conv = m.conv
+    k, c, tk = conv.weight.shape[:3]
+    conv.weight.data = conv.weight.data.permute(0, 2, 1, 3, 4).reshape(k, tk * c, 3, 3).contiguous()
+
+    def forward(x: torch.Tensor, causal: bool = True) -> torch.Tensor:
+        front = tk - 1 if causal else (tk - 1) // 2
+        return causal_conv3d_folded(x, conv.weight, conv.bias, front, 0 if causal else front)
+
+    m.forward = forward
+
+
+def fold(*modules: torch.nn.Module) -> int:
+    from ltx_core.model.video_vae.convolution import CausalConv3d
+
+    done = 0
+    for root in modules:
+        for name, m in root.named_modules():
+            if isinstance(m, CausalConv3d) and name != "conv_in" and _foldable(m.conv):
+                _fold(m)
+                done += 1
+    return done

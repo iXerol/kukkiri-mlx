@@ -187,6 +187,22 @@ def test_a_single_unshown_frame_is_read_as_is(tmp_path, monkeypatch):
     assert gpu_readable_source(src, tmp_path) != src
 
 
+def test_rocm_also_converts_a_cut_made_without_re_encoding_first(tmp_path, monkeypatch, caplog):
+    from kukkiri import device
+
+    monkeypatch.setattr(device, "rocm", lambda: True)
+    cut = _cut(tmp_path, "2.5")
+    shown = _frames(cut)
+    with caplog.at_level("WARNING"):
+        out = gpu_readable_source(cut, tmp_path)
+    assert out != cut and "starts with 15 frames it does not show" in caplog.text
+    assert video_io_gpu._unshown_lead(out) == 0 and _frames(out) == shown and _audio_codecs(out) == ["aac"]
+    assert gpu_readable_source(tmp_path / "long.mp4", tmp_path) == tmp_path / "long.mp4"
+    src = _clip(tmp_path / "in.mp4")
+    monkeypatch.setattr(video_io_gpu, "_unshown_lead", lambda video: 1)
+    assert gpu_readable_source(src, tmp_path) == src
+
+
 def test_only_the_start_of_the_file_is_looked_at(tmp_path, monkeypatch):
     cut = _cut(tmp_path, "4.5", gop=150)
     monkeypatch.setattr(video_io_gpu, "LEAD_PACKETS", 20)

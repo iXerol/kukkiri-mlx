@@ -223,3 +223,25 @@ def test_a_hand_put_release_onnx_is_kept(tmp_path, monkeypatch):
     assert fetched == []
     w._drop_stale_derived(tmp_path)
     assert (tmp_path / "export_b32_fp16" / "rfdetr-seg-medium.h16.onnx").read_bytes() == onnx
+
+
+def test_a_hand_placed_release_keeps_only_its_own_published_onnx_on_first_use(tmp_path, monkeypatch):
+    from kukkiri import weights as w
+
+    det, onnx = b"vr detector", b"onnx"
+    sha = lambda b: hashlib.sha256(b).hexdigest()
+    monkeypatch.setitem(w.RELEASES, "t7", ("seg_medium", {
+        "detector.safetensors": ("detector.safetensors", len(det), sha(det)),
+        "detector-b32-fp16.onnx": ("export_b32_fp16/rfdetr-seg-medium.h16.onnx", len(onnx), sha(onnx))}))
+    exp = tmp_path / "export_b32_fp16"
+    exp.mkdir()
+    (exp / "rfdetr-seg-medium.h16.onnx").write_bytes(onnx)
+    (tmp_path / "detector.safetensors").write_bytes(det)
+    w._drop_stale_derived(tmp_path)
+    assert (exp / "rfdetr-seg-medium.h16.onnx").read_bytes() == onnx
+    own = tmp_path / "own"
+    (own / "export_b32_fp16").mkdir(parents=True)
+    (own / "export_b32_fp16" / "rfdetr-seg-medium.h16.onnx").write_bytes(onnx)
+    (own / "detector.safetensors").write_bytes(b"my own detector")
+    w._drop_stale_derived(own)
+    assert not (own / "export_b32_fp16").exists()

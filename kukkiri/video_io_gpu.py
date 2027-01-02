@@ -97,7 +97,7 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     # Even software decoding needs the normalized TS timeline and MP4
     # audio headers used by the growing output.
     if audio_ok and not field and "mpegts" not in formats and device.rocm():
-        return Path(video)
+        container_ok = video_ok = True
     # FFmpeg handles edit lists and codecs outside the NVDEC allowlist.
     # Keep TS timestamp repair and field-to-frame normalization separate.
     direct = apple and not field and "mpegts" not in formats
@@ -276,7 +276,41 @@ class GpuFrameStore:
         return out
 
 
+class HostPool:
+
+    def __init__(self, n: int, hw: tuple[int, int], block: int = 8):
+        self.n, self.hw = n, tuple(hw)
+        self._free: list = []
+        self._cv = threading.Condition()
+        try:
+            for _ in range(-(-n // block)):
+                self._free.extend(torch.zeros((block, *self.hw, 3), dtype=torch.uint8).unbind(0))
+        except BaseException:
+            self._free.clear()
+            raise
+        del self._free[n:]
+
+    def take(self, stopped=lambda: False) -> torch.Tensor | None:
+        with self._cv:
+            while not self._free:
+                if stopped():
+                    return None
+                self._cv.wait(timeout=0.5)
+            return self._free.pop()
+
+    def give(self, t: torch.Tensor) -> None:
+        with self._cv:
+            self._free.append(t)
+            self._cv.notify()
+
+    def close(self) -> None:
+        with self._cv:
+            self._free.clear()
+
+
 class SharedFrameStore:
+
+    pool = None
 
     def __init__(
         self,
@@ -291,6 +325,7 @@ class SharedFrameStore:
         start: int = 0,
         end: int | None = None,
         selection: list[int] | None = None,
+        pool: HostPool | None = None,
     ):
         import PyNvVideoCodec as nvc
         from PyNvVideoCodec.decoders.SimpleDecoder import SimpleDecoder
@@ -313,6 +348,7 @@ class SharedFrameStore:
         if self.scale_to is not None:
             self.hw = self.scale_to
         self.max_window = max(min_window, int(budget_bytes // (self.hw[0] * self.hw[1] * 3)))
+        self.pool = pool
         self._buf: dict = {}
         self._cv = threading.Condition()
         self._head = 0
@@ -331,6 +367,10 @@ class SharedFrameStore:
     def _keep(self, index):
         slot, remainder = divmod(index, self.stride)
         return not remainder and (self.selection is None or slot >= len(self.selection) or self.selection[slot] > 0)
+
+    @property
+    def host(self) -> bool:
+        return self.pool is not None
 
     def __len__(self) -> int:
         return self.n
@@ -354,10 +394,18 @@ class SharedFrameStore:
                 if not batch:
                     continue
                 torch.cuda.current_stream().synchronize()
+                held = [self._park(t) for t in batch] if self.host else batch
+                if any(h is None for h in held):
+                    for h in held:
+                        if h is not None:
+                            self.pool.give(h)
+                    return
                 with self._cv:
-                    for t in batch:
+                    for t in held:
                         if self._head >= self._low:
                             self._buf[self._head] = t
+                        elif self.host:
+                            self.pool.give(t)
                         self._head += 1
                     self.decoded = self._head
                     self._cv.notify_all()
@@ -376,9 +424,21 @@ class SharedFrameStore:
                 raise IndexError(i)
             return self._buf[i]
 
+    def host_frames(self) -> int:
+        return -(-(self.max_window + self.batch) // self.batch) * self.batch
+
+    def _park(self, t: torch.Tensor) -> torch.Tensor | None:
+        h = self.pool.take(lambda: self._stopped)
+        if h is not None and h.shape != t.shape:
+            self.pool.give(h)
+            raise RuntimeError(f"decoded frame {tuple(t.shape)} does not fit the host buffers {tuple(h.shape)}")
+        return None if h is None else h.copy_(t)
+
     def release(self, i: int) -> None:
         with self._cv:
-            self._buf.pop(i, None)
+            t = self._buf.pop(i, None)
+            if self.host and t is not None:
+                self.pool.give(t)
             self._low = max(self._low, i + 1)
             self._cv.notify_all()
 

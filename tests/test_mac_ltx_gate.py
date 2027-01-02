@@ -56,6 +56,9 @@ def test_a_mac_skips_the_warm_up_clips():
     assert ran == []
     ltx.device, ltx.compiled = torch.device("cpu"), False
     ltx.warm(96)
+    assert ran == []
+    ltx.compiled = True
+    ltx.warm(96)
     assert ran == [96]
 
 
@@ -127,3 +130,20 @@ def test_an_int8_layer_on_an_apple_gpu_keeps_its_weights_and_matches_the_cpu():
     want = x.float().cpu() @ (lin.weight.float() * lin.weight_scale[:, None]).t().cpu() + lin.bias.float().cpu()
     assert lin.weight.dtype == torch.int8 and y.shape == (2, 135, 32) and y.dtype == x.dtype
     assert (y.float().cpu() - want).norm() / want.norm() < 0.02
+
+
+def test_without_warm_up_clips_the_first_clip_is_outside_the_gpu_time_share(monkeypatch):
+    import torch
+
+    from kukkiri import limits
+    from kukkiri.ltx import LtxRestorer
+
+    ltx = LtxRestorer.__new__(LtxRestorer)
+    ltx.device, ltx.compiled = torch.device("cpu"), False
+    ltx._restore_canvas = lambda crops, lead=None: "restored"
+    begun = []
+    monkeypatch.setattr(limits, "begin", lambda: begun.append(1) or "token")
+    monkeypatch.setattr(limits, "end", lambda token: None)
+    ltx.warm(96)
+    assert ltx.restore_canvas(None) == "restored" and begun == []
+    assert ltx.restore_canvas(None) == "restored" and begun == [1]
