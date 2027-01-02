@@ -131,7 +131,9 @@ struct JobRow: View {
         Text(job.source.lastPathComponent).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
           .help(job.source.path)
         if let info = queue.videoInfo[job.source] { VideoDetails(info: info) }
-        Text(job.request.options.model)
+        Text(job.request.options.modelLabel)
+          .lineLimit(1).truncationMode(.middle)
+          .help(job.request.options.modelArgument)
           .font(.caption).foregroundStyle(.secondary)
         if job.request.section {
           let start = job.request.start.isEmpty ? "0" : job.request.start

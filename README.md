@@ -131,6 +131,12 @@ on a machine takes a few extra minutes to prepare the GPU. kiyo-ltx sends small 
 Lightricks' LTX-2.5 video model, fine-tuned to restore mosaics; its memory modes, system memory needs and licence are
 in [docs/kiyo-ltx.md](docs/kiyo-ltx.md). The earlier `kiyo-ltx-v1.1` and `kiyo-ltx-v1` are still available.
 
+In the native macOS app, choose **Model → Custom model…** and select the folder exported by
+the [LoRA training tools](training/ltx2/README.md). A single LoRA uses kiyo-ltx-v1.2 and
+the LTX strength setting. A folder containing only a custom detector uses kiyo-v4.
+You can include a detector alongside a LoRA. VR always uses its own detector.
+Profiles and queued jobs refer to the folder by path, so keep it available.
+
 ## Usage
 
 ```

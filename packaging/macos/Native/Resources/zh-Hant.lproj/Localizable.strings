@@ -668,5 +668,11 @@
 	<string>MPS 需要 36 GB 統一記憶體和一般影片。MLX 支援 VR。</string>
 	<key>MPS requires 36 GB of unified memory. Choose MLX on this Mac.</key>
 	<string>MPS 需要 36 GB 統一記憶體。請在此 Mac 上選擇 MLX。</string>
+	<key>Custom model…</key>
+	<string>自訂模型…</string>
+	<key>Invalid model folder</key>
+	<string>模型資料夾無效</string>
+	<key>Choose a folder with one LoRA (.safetensors), a detector (detector.pth or detector.safetensors), or both.</key>
+	<string>請選擇包含一個 LoRA 檔案（.safetensors）、偵測器（detector.pth 或 detector.safetensors）或兩者的資料夾。</string>
 </dict>
 </plist>

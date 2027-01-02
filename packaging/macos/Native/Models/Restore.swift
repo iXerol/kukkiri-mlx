@@ -84,7 +84,7 @@ struct RestoreInvocation {
 
   var arguments: [String] {
     let options = request.options
-    var args = ["restore", options.model, weights, source.path, "-o", output.path]
+    var args = ["restore", options.modelArgument, weights, source.path, "-o", output.path]
     args += options.arguments
     if !request.start.isEmpty { args += ["--start", request.start] }
     if !request.duration.isEmpty { args += ["--duration", request.duration] }

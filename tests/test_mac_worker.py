@@ -200,3 +200,45 @@ def test_cancel_weight_download_before_launch(worker, tmp_path, monkeypatch, cap
         monkeypatch.setattr(worker.sys, "stdin", control)
         assert worker.main("restore", "kiyo-v4", str(tmp_path), str(source), "-o", str(tmp_path / "out.mp4")) == 1
     assert json.loads(capsys.readouterr().out)["download"]["size"] == "10 B"
+
+
+@pytest.mark.parametrize("command", ["check", "restore"])
+@pytest.mark.parametrize("lora", [False, True])
+def test_custom_model_uses_base_weights_and_restores_with_folder(worker, tmp_path, monkeypatch, command, lora):
+    from kukkiri import custom
+
+    folder = tmp_path / "My model"
+    folder.mkdir()
+    (folder / ("adapter.safetensors" if lora else "detector.pth")).touch()
+    base = "kiyo-ltx-v1.2" if lora else "kiyo-v4"
+    version = worker.version_of(base)
+    root = tmp_path / "weights"
+    source = tmp_path / "movie.mp4"
+    source.touch()
+    args = [str(source), "-o", str(tmp_path / "out.mp4")] if command == "restore" else []
+    if lora and args:
+        args += ["--ltx-backend", "mlx"]
+    checked = []
+    monkeypatch.setattr(custom, "check", lambda *values: checked.append(values))
+    monkeypatch.setattr(worker, "missing", lambda *a, **kw: [])
+
+    class Launched(Exception):
+        pass
+
+    def launch(cmd, **kwargs):
+        assert cmd[-4:] == ["--model", str(folder.resolve()) if command == "restore" else base,
+                            "--weights", str(root / version)]
+        raise Launched
+
+    monkeypatch.setattr(worker.subprocess, "Popen", launch)
+    with pytest.raises(Launched):
+        worker.main(command, str(folder), str(root), *args)
+    assert checked == [(custom.find(folder), root / version, version)]
+
+
+def test_changed_custom_model_fails_before_download(worker, tmp_path):
+    (tmp_path / "adapter.safetensors").touch()
+    with pytest.raises(ValueError, match="type changed"):
+        worker.main("restore", str(tmp_path), "")
+    with pytest.raises(ValueError, match="damaged"):
+        worker.main("check", str(tmp_path), "")

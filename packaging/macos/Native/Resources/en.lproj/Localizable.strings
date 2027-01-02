@@ -634,5 +634,11 @@
 	<string>MPS requires 36 GB of unified memory and a flat video. MLX supports VR.</string>
 	<key>MPS requires 36 GB of unified memory. Choose MLX on this Mac.</key>
 	<string>MPS requires 36 GB of unified memory. Choose MLX on this Mac.</string>
+	<key>Custom model…</key>
+	<string>Custom model…</string>
+	<key>Invalid model folder</key>
+	<string>Invalid model folder</string>
+	<key>Choose a folder with one LoRA (.safetensors), a detector (detector.pth or detector.safetensors), or both.</key>
+	<string>Choose a folder with one LoRA (.safetensors), a detector (detector.pth or detector.safetensors), or both.</string>
 </dict>
 </plist>

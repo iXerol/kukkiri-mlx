@@ -143,8 +143,19 @@ def supervise(process, output, token, temp):
 
 
 def main(command, model, root, *args):
+    from kukkiri import custom
+
+    folder = custom.find(model) if Path(model).is_absolute() else None
+    if folder:
+        model = custom.lora_model() if folder.lora else MODELS[0]
+        if command == "restore" and ("--ltx-backend" in args) != bool(folder.lora):
+            raise ValueError("The custom model type changed. Select its folder again.")
     version = version_of(model)
     weights = weights_folder(root, version)
+    if folder:
+        custom.check(folder, weights, version)
+        if command == "restore":
+            model = str(folder.folder)
     output = None
     token = uuid.uuid4().hex
     if command == "restore":

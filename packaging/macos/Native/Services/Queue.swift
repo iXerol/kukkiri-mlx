@@ -233,10 +233,10 @@ final class RestoreQueue {
   func check() {
     guard validWeights, !busy else { return }
     showLog = true
-    append("System check · " + draft.options.model)
+    append("System check · " + draft.options.modelLabel)
     prepare {
       self.run(
-        .check(model: self.draft.options.model, weights: self.library.weights), kind: .systemCheck)
+        .check(model: self.draft.options.modelArgument, weights: self.library.weights), kind: .systemCheck)
     }
   }
 

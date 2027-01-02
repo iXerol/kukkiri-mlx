@@ -77,6 +77,14 @@ enum LTXBackend: String, Codable {
 
 struct Options: Codable, Equatable {
   var model = "kiyo-ltx-v1.2"
+  var customFolder: String?
+
+  var modelArgument: String { customFolder ?? model }
+  var modelLabel: String {
+    guard let customFolder else { return model }
+    return URL(filePath: customFolder).lastPathComponent + " · " + model
+  }
+
   var sensitivity: Sensitivity = .normal
   var vr: VideoFormat = .flat
   var codec: Codec = .h264

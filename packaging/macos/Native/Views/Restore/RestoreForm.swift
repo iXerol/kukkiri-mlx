@@ -16,12 +16,7 @@ struct RestoreForm: View {
         .help(
           "Choose where to save restored videos. Leave the field blank to save beside each original."
         )
-        Picker("Model", selection: $queue.draft.options.model) {
-          ForEach(queue.models.isEmpty ? [queue.draft.options.model] : queue.models, id: \.self) {
-            Text($0)
-          }
-        }
-        .help("Choose the model that will restore this video.")
+        ModelPicker(options: $queue.draft.options, models: queue.models)
         DisclosureGroup("Restore Options", isExpanded: $expanded) {
           OptionsView(request: $queue.draft, capabilities: queue.capabilities)
         }
